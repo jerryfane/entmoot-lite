@@ -283,18 +283,34 @@ test('out stream lost: publish rejects offline while the replacement opens, then
   recordOuts(node)
   const g = await join({ addr: node.addr, groupId: GROUP, key: me.seed, onerror: () => {} })
   await until(() => node.subscribed.length === 1)
+  const held = node.holdNext() // the replacement's channel stays unopened until the publish is done
   node.outs[0].s.close()
-  await tick(0) // the stream has failed; its replacement's channel opens on a later timer ...
-  const held = node.channels.at(-1) // ... which this holds back until the publish is done
-  held.client.readyState = held.dc.readyState = 'held'
+  const open = await held
   assert.equal(g.connected, true)
   await assert.rejects(g.publish('t/a', 'too soon'), (e) => e.code === 'offline')
-  held.client.readyState = held.dc.readyState = 'open'
-  held.client.fire('open'); held.dc.fire('open')
+  open()
   await until(() => node.subscribed.length === 2)
   await g.publish('t/a', 'now')
   await until(() => node.rpcs.some(([i, r]) => i === 1 && r[2]))
   g.close()
+})
+
+test('out stream lost: close() from the subscription_lost callback leaves nothing running or sendable', async () => {
+  const { me, node } = member()
+  recordOuts(node)
+  let g
+  const thrown = []
+  const onUnhandled = (e) => thrown.push(e)
+  process.on('unhandledRejection', onUnhandled)
+  try {
+    g = await join({ addr: node.addr, groupId: GROUP, key: me.seed, onerror: (e) => e.code === 'subscription_lost' && g.close() })
+    await until(() => node.subscribed.length === 1)
+    node.outs[0].s.close()
+    await until(() => node.outs.length === 2)
+    await tick()
+    await assert.rejects(g.publish('t/a', 'after close'), (e) => e.code === 'offline')
+    assert.deepEqual(thrown, [])
+  } finally { process.off('unhandledRejection', onUnhandled) }
 })
 
 test('out stream lost: streams failing with their connection are a reconnect, not subscription_lost', async () => {
