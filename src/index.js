@@ -120,12 +120,12 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
   const shortDrops = []
   // Every wait (backoff, ping interval, ping and attempt deadlines) is cancelled by close().
   const waits = new Set()
-  /** resolves after ms, or at once when close() runs; .cancel() ends it early */
+  /** resolves true after ms, or false at once when close() runs or .cancel() ends it early */
   const wait = (ms, kind) => {
     let stop
     const p = new Promise((resolve) => {
-      const cancel = clock.timer(ms, () => { waits.delete(stop); resolve() }, kind)
-      stop = () => { cancel(); waits.delete(stop); resolve() }
+      const cancel = clock.timer(ms, () => { waits.delete(stop); resolve(true) }, kind)
+      stop = () => { cancel(); waits.delete(stop); resolve(false) }
       waits.add(stop)
     })
     p.cancel = stop
@@ -167,7 +167,7 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
     // one bad RPC (or a bug) must not end live delivery silently: report it and keep reading
     [MESHSUB]: async (st, c) => {
       c.gossipIn = (c.gossipIn || 0) + 1
-      c.gossipWait?.cancel() // the node is writing to us again
+      if (c.gossipWait) { c.gossipWait.cancel(); c.gossipWait = null } // the node is writing to us again
       try {
         for (;;) { const b = await st.lp(); try { await onRpc(b) } catch (e) { onerror(e) } }
       } finally { c.gossipIn--; watchGossip(c) }
@@ -304,8 +304,7 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
       ctl.signal.removeEventListener('abort', abort)
       conn = c; out = o; r = m
       c.at = Date.now()
-      // a gossip stream that already came and went before this point is watched from now on
-      if (c.gossipIn === 0) watchGossip(c)
+      watchGossip(c) // a gossip stream that already came and went during the attempt is watched from now on
       established = true
       announce()
       if (feedMode) openFeed(c); else subscribe()
@@ -327,13 +326,16 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
    * (or after 4 retries within 10 min). Pings still pass, so nothing else would notice: we would stay
    * connected and get no live messages, and the node would forget our subscription. So once the node's
    * gossip stream has ended and none follows within clock.gossipLostMs, the connection is made again.
+   * Only while the node has opened one (gossipIn undefined: not yet, so not lost). Not in feed mode: live
+   * messages come over the feed there, and the node still takes our publishes from a peer it dropped.
    */
   const watchGossip = (c) => {
-    if (c.gossipIn || c.gossipWait || c !== conn || closing) return
-    const w = c.gossipWait = wait(clock.gossipLostMs, 'deadline')
-    w.then(() => {
-      if (c.gossipWait === w) c.gossipWait = null
-      if (c.gossipIn || c !== conn || closing) return
+    if (feedMode || c.gossipIn !== 0 || c.gossipWait || c !== conn || closing) return
+    c.gossipWait = wait(clock.gossipLostMs, 'deadline')
+    c.gossipWait.then((expired) => {
+      if (!expired) return // a new gossip stream came, or close()
+      c.gossipWait = null
+      if (c !== conn || closing) return
       onerror(Object.assign(Error('the node stopped sending gossip on this connection; reconnecting'), { code: 'gossip_lost' }))
       dropped(c)
     })
