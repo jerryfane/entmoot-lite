@@ -56,9 +56,12 @@ g.close()
     with it: a GRAFT inside the backoff of a PRUNE renews that backoff. Not in feed mode.
   - **Lost gossip stream to the node:** our SUBSCRIBE and publishes go on one stream we open to the node, and
     go-libp2p-pubsub drops our subscription when that stream ends, with the connection still up; what we write
-    after that goes nowhere. So when the node ends it, `onerror` gets `code: 'subscription_lost'` and the client
-    opens a new one and subscribes on it (publish rejects with `offline` until it is up). One that ends again
-    within 30 s of opening means the node keeps refusing it: the client connects again.
+    after that goes nowhere. So when the node ends it, the client opens a new one on the same connection,
+    subscribes on it, and `onerror` gets `code: 'subscription_lost'` with `cause`, the stream's error:
+    `stream reset` when the node reset it, otherwise how the channel ended (`channel closed` without a reset).
+    Until the new stream is up, `publish` rejects with `offline` although `connected` stays true, and no
+    `onreconnect` follows. A replacement that ends within 30 s of opening means the node keeps refusing it:
+    the client connects again. Streams that fail because their connection is going away count as a reconnect.
   - **Attempt deadline:** each attempt (dial, membership, subscription) gets 30 s, and the dial's own timeout is
     clamped under it. An attempt that runs out is aborted: its RTCPeerConnection is closed, during the dial too,
     before the next attempt dials. So a node that accepts the connection but never answers can't stall it.
@@ -334,7 +337,10 @@ ENTMOOTD=/path/to/entmootd E2E_DIR=/tmp/el-e2e E2E_PUBLIC_IP=<your public IPv4> 
     connection, once per wait; messages or IHAVEs on our topic keep it from repeating, ones on another topic do
     not; feed mode never resubscribes.
   - **Lost gossip stream to the node:** when the node ends our stream, a new one on the same connection carries
-    SUBSCRIBE and publishes (`subscription_lost`); one that ends again soon makes the client connect again.
+    SUBSCRIBE and publishes (`subscription_lost` with how it ended); publish rejects `offline` while it opens;
+    a replacement that ends again soon, or that the node refuses to open, makes the client connect again, one
+    that lived past the window is replaced again; a connection going away is no `subscription_lost`; in feed
+    mode the replacement carries publishes and no SUBSCRIBE.
   - **Timing and control:** the backoff (1, 2, 5, 10, then 30 s); offline `publish`/`history` rejecting with
     `offline`; `close()` during the backoff; a removed member giving up; a node that stops answering pings.
   - **Review fixes:** `close()` during an attempt that is still waiting for membership; an attempt that never gets

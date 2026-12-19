@@ -26,11 +26,12 @@ export function dcPair ({ open = true } = {}) {
       this.sent.push(new Uint8Array(copy))
       queueMicrotask(() => this.peer.readyState === 'open' && this.peer.fire('message', { data: copy }))
     },
+    // like a browser, the peer still gets what was sent before the close, then the close
     close () {
       for (const c of [this, this.peer]) {
         if (c.readyState === 'closed') continue
-        c.readyState = 'closed'
-        queueMicrotask(() => c.fire('close'))
+        if (c === this) c.readyState = 'closed'
+        queueMicrotask(() => { c.readyState = 'closed'; c.fire('close') })
       }
     }
   })

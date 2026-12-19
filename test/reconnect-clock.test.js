@@ -230,14 +230,87 @@ test('out stream lost: a new gossip stream that ends again soon makes the client
   const g = await join({ addr: node.addr, groupId: GROUP, key: me.seed, onerror: (e) => errors.push(e), onreconnect: () => reconnects++ })
   await until(() => node.subscribed.length === 1)
   const first = node.pc
-  node.outs[0].s.frame([[1, 2]]) // RESET, as go-libp2p's Stream.Reset sends it
-  await tick() // the fake closes both ends at once, dropping frames still in flight
+  node.outs[0].s.frame([[1, 2]]) // RESET, then the channel closes, as go-libp2p's Stream.Reset does
   node.outs[0].s.close()
   await until(() => node.outs.length === 2)
   assert.equal(errors[0].cause.message, 'stream reset')
   node.outs[1].s.close()
   await until(() => reconnects === 1)
   assert.notEqual(node.pc, first)
+  g.close()
+})
+
+test('out stream lost: a replacement that lived past outLostMs is replaced again, no reconnect', async () => {
+  const { me, node } = member()
+  recordOuts(node)
+  clock.outLostMs = 100
+  let reconnects = 0
+  const g = await join({ addr: node.addr, groupId: GROUP, key: me.seed, onreconnect: () => reconnects++ })
+  await until(() => node.subscribed.length === 1)
+  node.outs[0].s.close()
+  await until(() => node.subscribed.length === 2)
+  await tick(200)
+  node.outs[1].s.close()
+  await until(() => node.subscribed.length === 3)
+  assert.equal(reconnects, 0)
+  assert.ok(node.outs.every((o) => o.pc === node.pc))
+  g.close()
+})
+
+test('out stream lost: a replacement the node refuses to open makes the client connect again', async () => {
+  const { me, node } = member()
+  recordOuts(node)
+  instantBackoff()
+  const serveOut = node.raw['/meshsub/1.1.0']
+  let first
+  // the first connection answers 'na' to /meshsub once its first stream is up
+  Object.defineProperty(node.raw, '/meshsub/1.1.0', { configurable: true, get: () => node.pc === first ? undefined : serveOut })
+  let reconnects = 0
+  const errors = []
+  const g = await join({ addr: node.addr, groupId: GROUP, key: me.seed, onerror: (e) => errors.push(e), onreconnect: () => reconnects++ })
+  await until(() => node.subscribed.length === 1)
+  first = node.pc
+  node.outs[0].s.close()
+  await until(() => reconnects === 1)
+  assert.notEqual(node.pc, first)
+  await until(() => node.subscribed.length === 2)
+  assert.deepEqual(errors.map((e) => e.code), [])
+  g.close()
+})
+
+test('out stream lost: publish rejects offline while the replacement opens, then goes out on it', async () => {
+  const { me, node } = member()
+  recordOuts(node)
+  const g = await join({ addr: node.addr, groupId: GROUP, key: me.seed, onerror: () => {} })
+  await until(() => node.subscribed.length === 1)
+  node.outs[0].s.close()
+  await tick(0) // the stream has failed; its replacement's channel opens on a later timer ...
+  const held = node.channels.at(-1) // ... which this holds back until the publish is done
+  held.client.readyState = held.dc.readyState = 'held'
+  assert.equal(g.connected, true)
+  await assert.rejects(g.publish('t/a', 'too soon'), (e) => e.code === 'offline')
+  held.client.readyState = held.dc.readyState = 'open'
+  held.client.fire('open'); held.dc.fire('open')
+  await until(() => node.subscribed.length === 2)
+  await g.publish('t/a', 'now')
+  await until(() => node.rpcs.some(([i, r]) => i === 1 && r[2]))
+  g.close()
+})
+
+test('out stream lost: streams failing with their connection are a reconnect, not subscription_lost', async () => {
+  const { me, node } = member()
+  recordOuts(node)
+  instantBackoff()
+  let reconnects = 0
+  const errors = []
+  const g = await join({ addr: node.addr, groupId: GROUP, key: me.seed, onerror: (e) => errors.push(e), onreconnect: () => reconnects++ })
+  await until(() => node.subscribed.length === 1)
+  node.outs[0].s.close() // the browser saw the channel close first ...
+  await tick(0) // (its replacement is opening)
+  node.drop() // ... then the connection fail
+  await until(() => reconnects === 1)
+  await until(() => node.subscribed.length === 2)
+  assert.deepEqual(errors.map((e) => e.code), [])
   g.close()
 })
 

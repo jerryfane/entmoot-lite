@@ -13,11 +13,6 @@ const FEED = '/entmoot/feed/1'
 const tick = () => new Promise((resolve) => setTimeout(resolve, 50))
 const { gossipLostMs, pingMs, resubscribeMs } = clock
 
-/**
- * member() plus a feed: node.feeds (one per stream: its connection, the requests read, send(frame),
- * write(bytes)), node.recents (recent requests, answered with the newest matching node.messages),
- * node.lists (list requests) and node.published (messages gossiped by the client).
- */
 test('feed: no resubscribe however long the topic stays silent', async () => {
   const { me, node } = feedNode()
   clock.pingMs = 20; clock.resubscribeMs = 50
@@ -46,9 +41,30 @@ test('feed: the node ending its gossip stream does not reconnect (live comes ove
   } finally { clock.gossipLostMs = gossipLostMs }
 })
 
+test('feed: the node ending our gossip stream: a new one carries publishes, no SUBSCRIBE', async () => {
+  const { me, node } = feedNode()
+  const errors = []
+  const g = await join({ addr: node.addr, groupId: GROUP, key: me.seed, feed: true, onerror: (e) => errors.push(e) })
+  await until(() => node.outs.length === 1)
+  node.outs[0].close()
+  await until(() => errors.length === 1)
+  assert.equal(errors[0].code, 'subscription_lost')
+  const id = await g.publish('t/a', 'after')
+  await until(() => node.published.some((m) => m.id === id))
+  assert.equal(node.outs.length, 2)
+  assert.equal(node.subscribed.length, 0)
+  g.close()
+})
+
+/**
+ * member() plus a feed: node.feeds (one per stream: its connection, the requests read, send(frame),
+ * write(bytes)), node.recents (recent requests, answered with the newest matching node.messages),
+ * node.lists (list requests), node.published (messages gossiped by the client) and node.outs (the
+ * client's gossip streams).
+ */
 function feedNode () {
   const { me, node } = member()
-  node.feeds = []; node.recents = []; node.lists = 0; node.published = []
+  node.feeds = []; node.recents = []; node.lists = 0; node.published = []; node.outs = []
   node.raw[FEED] = async (s) => {
     const f = { pc: node.pc, requests: [], write: (b) => s.write(b), send: (x) => s.write(enc(JSON.stringify(x) + '\n')), closed: false }
     node.feeds.push(f)
@@ -66,6 +82,7 @@ function feedNode () {
   }
   node.raw['/meshsub/1.1.0'] = async (s) => {
     const pc = node.pc
+    node.outs.push(s)
     for (;;) {
       const r = unpb(await s.lp())
       if (r[1]) node.subscribed.push(pc)

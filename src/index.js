@@ -367,23 +367,24 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
    * Our gossip stream to the node (`out`) carries our SUBSCRIBE and publishes, and the node never writes on it.
    * When it ends (the node reset it), go-libp2p-pubsub drops our subscription with it, and what we write next
    * goes nowhere, while the connection and the node's own stream to us stay up. So open a new one and
-   * subscribe on it; one that ends again within SHORT_MS means the node keeps refusing it: connect again.
+   * subscribe on it; a replacement that ends within clock.outLostMs means the node keeps refusing it: connect
+   * again. Reported only once the new stream is open on a connection still current: the streams of a
+   * connection that is going away fail too, sometimes before its end is seen, and that is a reconnect.
    */
-  const watchOut = (c, o) => {
+  const watchOut = (c, o, replacement = false) => {
     const at = Date.now()
     o.failed.then(async (e) => {
       if (c !== conn || closing || out !== o) return
-      out = null // publish reports offline until the new stream is up
-      // e tells a node reset ('stream reset') from a channel the browser or the node closed without one
-      onerror(Object.assign(Error(`our gossip stream to the node ended (${e.message}); opening a new one`), { code: 'subscription_lost', cause: e }))
-      if (Date.now() - at < SHORT_MS && c.outAt) return dropped(c)
-      try {
-        const o2 = await c.stream(MESHSUB)
-        if (c !== conn || closing) return o2.close()
-        out = o2; c.outAt = Date.now()
-        watchOut(c, o2)
-        if (!feedMode) subscribe()
-      } catch { dropped(c) }
+      out = null // publish rejects offline until the new stream is up
+      if (replacement && Date.now() - at < clock.outLostMs) return dropped(c)
+      let o2
+      try { o2 = await c.stream(MESHSUB) } catch { return dropped(c) }
+      if (c !== conn || closing) return o2.close()
+      // cause: the stream's error (Stream.err), which tells a reset by the node from a channel closed without one
+      onerror(Object.assign(Error(`our gossip stream to the node ended (${e.message}); opened a new one`), { code: 'subscription_lost', cause: e }))
+      out = o2
+      watchOut(c, o2, true)
+      if (!feedMode) subscribe()
     })
   }
   /**
@@ -586,7 +587,7 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
     async publish (t, content) {
       if (!validTopic(t)) throw Error('invalid topic: ' + JSON.stringify(t))
       if (stopped) throw stopped
-      if (!conn) throw offline()
+      if (!out) throw offline() // reconnecting, or reopening our gossip stream on this connection
       const via = out // the connection's gossip stream this message goes out on
       const m = await sign('message/v2', {
         version: 2, group_id: groupId, author: me, timestamp: Date.now(), topics: [t],
