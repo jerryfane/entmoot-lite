@@ -5,6 +5,9 @@ import assert from 'node:assert/strict'
 import { join } from '../src/index.js'
 import { clock } from '../src/clock.js'
 import { GROUP, until, msg, member } from './member-node.js'
+import { pubsubTopic } from '../src/entmoot.js'
+import { pb } from '../src/pb.js'
+import { lp } from '../src/util.js'
 
 const real = { ...clock }
 test.afterEach(() => Object.assign(clock, real))
@@ -114,6 +117,44 @@ test('gossip lost: the wait counts from the last gossip stream ending, not from 
   assert.equal(node.pc, first, 'dropped before gossipLostMs had passed since the last stream ended')
   await until(() => reconnects === 1, 3000)
   assert.deepEqual(errors.map((e) => e.code), ['gossip_lost'])
+  g.close()
+})
+
+test('resubscribe: nothing on our topic for resubscribeMs sends SUBSCRIBE again on the same connection', async () => {
+  const { me, node } = member()
+  clock.pingMs = 20; clock.resubscribeMs = 100
+  node.raw['/ipfs/ping/1.0.0'] = async (s) => s.write((await s.read(32)).slice())
+  const g = await join({ addr: node.addr, groupId: GROUP, key: me.seed })
+  const pc = node.pc
+  await until(() => node.subscribed.length >= 3)
+  assert.ok(node.subscribed.every((x) => x === pc), 'no reconnect, the same connection')
+  const n = node.subscribed.length
+  await tick(200)
+  assert.ok(node.subscribed.length - n < 5, `once per resubscribeMs, not at every ping (${node.subscribed.length - n} in 200 ms)`)
+  g.close()
+})
+
+test('resubscribe: IHAVEs on our topic keep it from repeating', async () => {
+  const { me, node } = member()
+  clock.pingMs = 20; clock.resubscribeMs = 150
+  node.raw['/ipfs/ping/1.0.0'] = async (s) => s.write((await s.read(32)).slice())
+  const g = await join({ addr: node.addr, groupId: GROUP, key: me.seed })
+  await until(() => node.subscribed.length === 1)
+  const st = await node.pc.openToClient('/meshsub/1.1.0')
+  const topic = await pubsubTopic(GROUP)
+  for (let i = 0; i < 12; i++) { st.write(lp(pb([[3, pb([[1, pb([[1, topic], [2, [new Uint8Array(32).fill(i)]]])]])]]))); await tick(40) }
+  assert.equal(node.subscribed.length, 1)
+  g.close()
+})
+
+test('resubscribe: messages on our topic keep it from repeating', async () => {
+  const { me, node } = member()
+  clock.pingMs = 20; clock.resubscribeMs = 150
+  node.raw['/ipfs/ping/1.0.0'] = async (s) => s.write((await s.read(32)).slice())
+  const g = await join({ addr: node.addr, groupId: GROUP, key: me.seed })
+  await until(() => node.subscribed.length === 1)
+  for (let i = 0; i < 12; i++) { await node.live(await msg('m' + i)); await tick(40) }
+  assert.equal(node.subscribed.length, 1)
   g.close()
 })
 
