@@ -268,25 +268,21 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
    * The canonical head and our standing, without the roster, which grows with every member ever (an open
    * group with a fresh key per visit gains one per visit) while this runs on every connect. A sequence past
    * any checkpoint means no checkpoint comes back; the cursor sends only records dated after `after`.
-   * With the head from a previous answer the node reads only the records after it; without one, a joiner's
-   * first ask takes Go handleMembership's "checkpoint we do not hold, at or beyond our own sequence"
-   * branch, which walks the retained window to send none of it.
+   * With `head` (the canonical id of a previous answer) the node reads only the records after it; without
+   * one (a joiner) the ask takes Go handleMembership's "checkpoint we do not hold, at or beyond our own
+   * sequence" branch, which walks the retained window to send none of it.
    */
-  const standing = (c, capability, after = Number.MAX_SAFE_INTEGER) => rpcOn(c, '/entmoot/membership/1', {
-    version: 1, capability, have_checkpoint: r?.canonical, have_sequence: Number.MAX_SAFE_INTEGER, after_timestamp: after
+  const standing = (c, { capability, head, after = Number.MAX_SAFE_INTEGER } = {}) => rpcOn(c, '/entmoot/membership/1', {
+    version: 1, capability, have_checkpoint: head, have_sequence: Number.MAX_SAFE_INTEGER, after_timestamp: after
   })
   // Whether we are a member is the node's own Go roster projection (joins, rekeys, removals,
   // bans): it serves membership to a member's key without a capability, and to no one else.
-  const asMember = (c) => standing(c).catch((e) => { if (/unauthorized|not_member/.test(e.res?.error)) return null; throw e })
+  const asMember = (c) => standing(c, { head: r?.canonical }).catch((e) => { if (/unauthorized|not_member/.test(e.res?.error)) return null; throw e })
   // The node keeps every record it does not refuse and projects them in timestamp order, so a join lands
   // after every record it holds (as the node's own writer does: membership/group.go), or it could sort before a
-  // removal, a revocation or another join on the same invite. Records dated before now are below it already:
-  // only those dated after now (clocks ahead of ours) are asked for, the whole roster only when they overflow
-  // a page. It must also land after the canonical checkpoint, which needs the roster.
-  const joinTime = async (c, all) => {
-    const since = Date.now()
-    const ahead = !all && await standing(c, invite, since)
-    const held = ahead?.complete ? ahead : await roster(c, invite)
+  // removal, a revocation or another join on the same invite; and after the canonical checkpoint, which
+  // refuses records dated at or before it. `held` is the whole roster, or only the records dated after now.
+  const joinFloor = (held) => {
     const cp = held.checkpoints?.find((x) => x.id === held.canonical)
     return Math.max(Date.now(), (cp?.timestamp || 0) + 1, ...(held.records || []).map((x) => x.timestamp + 1))
   }
@@ -314,14 +310,18 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
       if (!m) {
         if (!first) throw Object.assign(Error('no longer a member of this group'), { fatal: true })
         if (!invite) throw Error('not a member of this group and no invite given')
-        // A refusal for the checkpoint covering it (our clock behind the node's) is told apart only in prose,
-        // and nodes before v1.5.95 do not tell it at all: so after any refusal, try once more dated after the
-        // checkpoint and every record. The first refusal is the one reported if the roster cannot be read.
+        // Records dated before now are below it already: only those after now (clocks ahead of ours) are asked
+        // for, the whole roster only when they overflow a page. The checkpoint comes only with the roster, so a
+        // refusal for the checkpoint covering it (our clock behind the node's) is possible; nodes tell it apart
+        // only in prose, and before v1.5.95 not at all: so after any refused push, try once more dated after the
+        // whole roster. The first refusal is the one reported if the roster cannot be read.
+        const ahead = await standing(c, { capability: invite, after: Date.now() })
+        const held = ahead.complete ? ahead : await roster(c, invite)
         try {
-          await pushJoin(c, await joinTime(c))
+          await pushJoin(c, joinFloor(held))
         } catch (e) {
           if (!e.res) throw e
-          await pushJoin(c, await joinTime(c, true).catch(() => { throw e }))
+          await pushJoin(c, joinFloor(await roster(c, invite).catch(() => { throw e })))
         }
         m = await asMember(c)
         if (!m) throw Error('join record not applied by the node')
