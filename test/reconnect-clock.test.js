@@ -213,6 +213,7 @@ test('out stream lost: the node ends our gossip stream: a new one carries SUBSCR
   assert.equal(node.outs[1].pc, pc, 'the same connection')
   assert.equal(reconnects, 0)
   assert.deepEqual(errors.map((e) => e.code), ['subscription_lost'])
+  assert.equal(errors[0].cause.message, 'channel closed', 'how the stream ended, to tell a reset from a closed channel')
   const id = await g.publish('t/a', 'after')
   await until(() => node.rpcs.some(([i, r]) => i === 1 && r[2]))
   const sent = unpb(node.rpcs.find(([i, r]) => i === 1 && r[2])[1][2][0])
@@ -225,11 +226,15 @@ test('out stream lost: a new gossip stream that ends again soon makes the client
   recordOuts(node)
   instantBackoff()
   let reconnects = 0
-  const g = await join({ addr: node.addr, groupId: GROUP, key: me.seed, onreconnect: () => reconnects++ })
+  const errors = []
+  const g = await join({ addr: node.addr, groupId: GROUP, key: me.seed, onerror: (e) => errors.push(e), onreconnect: () => reconnects++ })
   await until(() => node.subscribed.length === 1)
   const first = node.pc
+  node.outs[0].s.frame([[1, 2]]) // RESET, as go-libp2p's Stream.Reset sends it
+  await tick() // the fake closes both ends at once, dropping frames still in flight
   node.outs[0].s.close()
   await until(() => node.outs.length === 2)
+  assert.equal(errors[0].cause.message, 'stream reset')
   node.outs[1].s.close()
   await until(() => reconnects === 1)
   assert.notEqual(node.pc, first)
