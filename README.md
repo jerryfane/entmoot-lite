@@ -191,7 +191,7 @@ Only what Entmoot needs, in `src/`:
       dated before now are below it anyway, so the client asks only for records dated after now (other clocks ahead
       of ours), and reads the whole roster only when those overflow a page.
     - **Retry:** the node also refuses a record its canonical checkpoint covers, which happens when the browser
-      clock is behind the node's. Nodes say so only in prose (and before v1.5.95 not at all), so after any refusal
+      clock is behind the node's. Nodes say so only in prose (and before v1.5.95 not at all), so after any refused push
       the client reads the whole roster with the invite and pushes once more, above the checkpoint and every
       record. If that is refused too, the refusal is reported.
     - **Confirmation:** the join counts only once the node serves us as a member.

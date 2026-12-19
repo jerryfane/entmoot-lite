@@ -119,6 +119,17 @@ test('join: any refusal gets one retry after the whole roster (old nodes do not 
   assert.equal(node.state.pushed.length, 2)
 })
 
+test('join: a refused push is the error reported when the roster for the retry cannot be read', async () => {
+  const me = edKey()
+  const node = setup()
+  const answer = node.handlers['/entmoot/membership/1']
+  // the small asks (a sequence past every checkpoint) are answered; a roster walk with the invite is refused
+  node.handlers['/entmoot/membership/1'] = (req) => req.capability && !(req.have_sequence > 0) ? { version: 1, request_id: req.request_id, error: 'unavailable' } : answer(req)
+  node.handlers['/entmoot/membership-push/1'] = (req) => { node.state.pushed.push(req.record); return { version: 1, request_id: req.request_id, error: 'malformed', reason: 'invite exhausted' } }
+  await assert.rejects(join({ addr: node.addr, groupId: GROUP, key: me.seed, invite }), /invite exhausted/)
+  assert.equal(node.state.pushed.length, 1)
+})
+
 test('join and connect read no roster: one small membership answer each, however big the group', async () => {
   const me = edKey()
   const many = Array.from({ length: 40 }, (_, i) => record(i + 1, 1000 + i))
