@@ -146,29 +146,34 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
     try { m = JSON.parse(dec(data)) } catch { return }
     await accept(m)
   }
-  const onRpc = async (b) => {
+  /** one RPC from the node on connection `c`'s gossip stream */
+  const onRpc = async (b, c) => {
     const r = unpb(b)
     // The node announces its subscriptions each time it (re)adds us as a gossipsub peer. That also happens
     // when an older connection with our peer id (the same key on a page that went away) finally dies:
     // the node then drops the subscription we sent on this connection, so send it again. Changes to the
     // node's other topics (other groups) don't trigger it.
     if (out && !feedMode && (r[1] || []).some((s) => { const u = unpb(s); return u[1]?.[0] && dec(u[2]?.[0] || []) === topic })) subscribe()
-    for (const raw of r[2] || []) { const m = unpb(raw); if (dec(m[4]?.[0] || []) === topic) { topicAt = Date.now(); if (m[2]) await emit(m[2][0]) } }
+    for (const raw of r[2] || []) { const m = unpb(raw); if (dec(m[4]?.[0] || []) === topic) { c.topicAt = Date.now(); if (m[2]) await emit(m[2][0]) } }
     // answer gossip (IHAVE) with IWANT for messages not seen yet
     const want = []
-    for (const c of r[3] || []) {
-      for (const ih of unpb(c)[1] || []) {
+    for (const control of r[3] || []) {
+      for (const ih of unpb(control)[1] || []) {
         const u = unpb(ih)
-        if (dec(u[1]?.[0] || []) === topic) topicAt = Date.now()
+        if (dec(u[1]?.[0] || []) === topic) c.topicAt = Date.now()
         for (const id of u[2] || []) if (!seen.has(hex(id))) want.push(id)
       }
     }
     if (want.length) send([[3, pb([[2, pb([[1, want]])]])]])
   }
   const send = (fields) => out?.write(lp(pb(fields)))
-  // topicAt: when the node last sent anything on our topic (a message or an IHAVE), or we last subscribed
-  let topicAt = 0
-  const subscribe = () => { topicAt = Date.now(); send([[1, pb([[1, true], [2, topic]])], [3, pb([[3, pb([[1, topic]])]])]]) }
+  // conn.topicAt: when the node last sent anything on our topic on this connection (a message or an IHAVE),
+  // or we last subscribed on it. GRAFT only with the first SUBSCRIBE and the node's announcement: one inside
+  // the backoff of a PRUNE would renew that backoff.
+  const subscribe = (graft = true) => {
+    conn.topicAt = Date.now()
+    send([[1, pb([[1, true], [2, topic]])], ...(graft ? [[3, pb([[3, pb([[1, topic]])]])]] : [])])
+  }
   const handlers = {
     // identify: tell the node we speak gossipsub, or it never adds us as a pubsub peer
     '/ipfs/id/1.0.0': (st) => { st.write(lp(pb([[1, pb([[1, 1], [2, pub]])], [3, ['/ipfs/id/1.0.0', MESHSUB]], [5, 'ipfs/0.1.0'], [6, 'entmoot-lite/0.1']]))); st.end() },
@@ -177,7 +182,7 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
       c.gossipIn = (c.gossipIn || 0) + 1
       if (c.gossipWait) { c.gossipWait.cancel(); c.gossipWait = null } // the node is writing to us again
       try {
-        for (;;) { const b = await st.lp(); try { await onRpc(b) } catch (e) { onerror(e) } }
+        for (;;) { const b = await st.lp(); try { await onRpc(b, c) } catch (e) { onerror(e) } }
       } finally { c.gossipIn--; watchGossip(c) }
     }
   }
@@ -340,7 +345,7 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
       if (ctl.signal.aborted) throw ctl.signal.reason
       ctl.signal.removeEventListener('abort', abort)
       conn = c; out = o; r = m
-      c.at = Date.now()
+      c.at = c.topicAt = Date.now()
       watchGossip(c) // a gossip stream that already came and went during the attempt is watched from now on
       established = true
       announce()
@@ -398,8 +403,9 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
       if (!alive && c === conn) { onerror(Error('the node stopped answering; reconnecting')); dropped(c) }
       // A node that lost or never took our SUBSCRIBE sends nothing on the topic and nothing says so: a
       // subscribed peer gets messages or IHAVEs on an active topic. So after clock.resubscribeMs without
-      // either, subscribe again: the node ignores a repeat, and an idle group costs one small RPC per wait.
-      else if (c === conn && !feedMode && Date.now() - topicAt >= clock.resubscribeMs) subscribe()
+      // either, subscribe again (without GRAFT): the node ignores a repeated SUBSCRIBE, and an idle group
+      // costs one small RPC per wait.
+      else if (c === conn && !feedMode && Date.now() - c.topicAt >= clock.resubscribeMs) subscribe(false)
     }
   }
   const dropped = async (c) => {
