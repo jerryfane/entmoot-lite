@@ -3,6 +3,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { join } from '../src/index.js'
+import { clock } from '../src/clock.js'
 import { validPattern } from '../src/entmoot.js'
 import { unpb } from '../src/pb.js'
 import { b64, cat, dec, enc } from '../src/util.js'
@@ -10,12 +11,29 @@ import { GROUP, msg, until, member } from './member-node.js'
 
 const FEED = '/entmoot/feed/1'
 const tick = () => new Promise((resolve) => setTimeout(resolve, 50))
+const { gossipLostMs } = clock
 
 /**
  * member() plus a feed: node.feeds (one per stream: its connection, the requests read, send(frame),
  * write(bytes)), node.recents (recent requests, answered with the newest matching node.messages),
  * node.lists (list requests) and node.published (messages gossiped by the client).
  */
+test('feed: the node ending its gossip stream does not reconnect (live comes over the feed)', async () => {
+  const { me, node } = feedNode()
+  clock.gossipLostMs = 100
+  const errors = []
+  try {
+    const g = await join({ addr: node.addr, groupId: GROUP, key: me.seed, feed: true, onerror: (e) => errors.push(e) })
+    const first = node.pc
+    ;(await first.openToClient('/meshsub/1.1.0')).close()
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    assert.equal(node.pc, first)
+    assert.equal(g.connected, true)
+    assert.deepEqual(errors, [])
+    g.close()
+  } finally { clock.gossipLostMs = gossipLostMs }
+})
+
 function feedNode () {
   const { me, node } = member()
   node.feeds = []; node.recents = []; node.lists = 0; node.published = []

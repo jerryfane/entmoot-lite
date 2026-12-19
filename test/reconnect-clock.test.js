@@ -74,6 +74,25 @@ test('gossip lost: a gossip stream that comes back in time keeps the connection;
   g.close()
 })
 
+test('gossip lost: a gossip stream that came and went while connecting is watched once connected', async () => {
+  const { me, node } = member()
+  instantBackoff()
+  clock.gossipLostMs = 200
+  const membership = node.handlers['/entmoot/membership/1']
+  let first
+  node.handlers['/entmoot/membership/1'] = async (req) => {
+    if (!first) { first = node.pc; (await first.openToClient('/meshsub/1.1.0')).close(); await tick() }
+    return membership(req)
+  }
+  const errors = []
+  let reconnects = 0
+  const g = await join({ addr: node.addr, groupId: GROUP, key: me.seed, onerror: (e) => errors.push(e), onreconnect: () => reconnects++ })
+  await until(() => reconnects === 1, 3000)
+  assert.deepEqual(errors.map((e) => e.code), ['gossip_lost'])
+  assert.notEqual(node.pc, first)
+  g.close()
+})
+
 test('gossip lost: the wait counts from the last gossip stream ending, not from an earlier one', async () => {
   const { me, node } = member()
   instantBackoff()

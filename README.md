@@ -47,7 +47,8 @@ g.close()
     But go-libp2p-pubsub drops a peer for good, with its connection still up, once reopening that stream fails.
     Pings still pass, so the page would stay connected and get no live messages. So when the node's gossip
     stream has ended and no new one comes within 20 s, `onerror` gets `code: 'gossip_lost'` and the client
-    connects again. A node that has not opened its gossip stream yet is not treated as lost.
+    connects again. A node that has not opened its gossip stream yet is not treated as lost. Not in feed mode:
+    live messages come over the feed there, and the node still takes publishes from a peer it dropped.
   - **Attempt deadline:** each attempt (dial, membership, subscription) gets 30 s, and the dial's own timeout is
     clamped under it. An attempt that runs out is aborted: its RTCPeerConnection is closed, during the dial too,
     before the next attempt dials. So a node that accepts the connection but never answers can't stall it.
@@ -305,7 +306,8 @@ ENTMOOTD=/path/to/entmootd E2E_DIR=/tmp/el-e2e E2E_PUBLIC_IP=<your public IPv4> 
     delivers the stored message it missed once (late), then live messages again.
   - **Lost gossip:** a node gossip stream that ends with none after it within the wait is reported
     (`gossip_lost`) and the connection made again, with live messages on the new one; one replaced in time keeps
-    the connection; the wait counts from the last stream ending; a node that never opened one is not watched.
+    the connection; the wait counts from the last stream ending; a stream that came and went while connecting is
+    watched from the moment the connection is up; a node that never opened one is not watched.
   - **Timing and control:** the backoff (1, 2, 5, 10, then 30 s); offline `publish`/`history` rejecting with
     `offline`; `close()` during the backoff; a removed member giving up; a node that stops answering pings.
   - **Review fixes:** `close()` during an attempt that is still waiting for membership; an attempt that never gets
