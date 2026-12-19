@@ -118,7 +118,9 @@ await g.publish('world/r/4/move', '…')   // publishing is unchanged
   same per-pattern rule on top of its own 30 s window.
 - **A dropped connection** fails every request still waiting on it (`connection closed`), since a closed
   RTCPeerConnection does not close its data channels; so no refill, `recent()` or `history()` waits forever.
-- **`g.recent(patterns, n = 64)`** works in either mode. `n` is taken as 1 to 256. It returns at most the newest
+- **`g.recent(patterns, n = 64)`** works in either mode. `n` is taken as 1 to 256. The array's `more` is true
+  when the node stopped looking before it had `n` (its search over a large group is bounded to the newest 16,384
+  messages, and its answer to 384 KiB): older matches may exist. It returns at most the newest
   `n` messages of this group whose signature verifies and whose topics match `patterns`.
 - **Checks:** feed messages too must match the current patterns, besides the group and the signature; ones for
   patterns just replaced are dropped.

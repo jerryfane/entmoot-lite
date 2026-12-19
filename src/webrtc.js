@@ -45,7 +45,8 @@ export class Stream {
       if (dc.readyState === 'open') resolve()
       else if (dc.readyState !== 'connecting') reject(Error('channel closed'))
       dc.onopen = resolve
-      dc.onerror = dc.onclose = () => { reject(Error('channel closed')); if (!this.eof) this.fail(Error('channel closed')); this.wake() }
+      // one path ends a stream and rejects its opening: fail()
+      dc.onerror = dc.onclose = () => { if (this.eof) this.wake(); else this.fail(Error('channel closed')) }
     })
     this.opened.catch(() => {}) // awaited by whoever needs it; a channel nobody waits on may just close
     dc.onmessage = (e) => {

@@ -283,6 +283,9 @@ test('recent: the request carries the patterns and a limit of 1 to 256; the repl
   for (const t of ['one', 'two', 'three']) { node.messages.push(await msg(t)); await tick() }
   node.handlers['/entmoot/history/2'] = (req) => ({ version: 2, request_id: req.request_id, messages: node.messages })
   assert.deepEqual((await g.recent(['t/a'], 2)).map((m) => m.text.replace(/ \d+$/, '')), ['two', 'three'])
+  assert.equal((await g.recent(['t/a'], 2)).more, false)
+  node.handlers['/entmoot/history/2'] = (req) => ({ version: 2, request_id: req.request_id, messages: node.messages, has_more: true })
+  assert.equal((await g.recent(['t/a'], 2)).more, true, 'has_more: the node stopped short, older matches may exist')
   g.close()
 })
 

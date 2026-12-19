@@ -240,7 +240,9 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
     const res = await rpc(HISTORY, { version: 2, mode: 'recent', topics: p, limit: n })
     const got = []
     for (const m of res.messages || []) if (m?.group_id === groupId && fits(m, p) && await verify(m)) got.push(decode(m))
-    return got.sort((a, b) => a.timestamp - b.timestamp).slice(-n)
+    // .more (not enumerable): the node stopped looking before it had n (a bounded search on a large group,
+    // or its size cap), so older matches may exist
+    return Object.defineProperty(got.sort((a, b) => a.timestamp - b.timestamp).slice(-n), 'more', { value: !!res.has_more })
   }
   /** the whole /entmoot/membership/1 answer: checkpoint and record pages walked to completion */
   const roster = async (c, capability) => {

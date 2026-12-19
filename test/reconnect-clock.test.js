@@ -21,14 +21,11 @@ const instantBackoff = () => {
 }
 const tick = (ms = 50) => new Promise((resolve) => setTimeout(resolve, ms))
 /**
- * Another session taking the key: drop connection pc as soon as it is set up (the client subscribed on it),
+ * Another session taking the key: drop each connection as soon as it is set up (the client subscribed on it),
  * while active() holds. Waiting for that, not a fixed delay, keeps slow hosts from dropping mid-attempt.
  */
-const dropOnceUp = (node, pc, active = () => true) => {
-  const iv = setInterval(() => {
-    if (!active() || /closed|failed/.test(pc.connectionState)) return clearInterval(iv)
-    if (node.subscribed.includes(pc) && node.pc === pc) { clearInterval(iv); node.drop() }
-  }, 5)
+const dropOnceUp = (node, active = () => true) => {
+  node.onsubscribe = (pc) => setTimeout(() => active() && node.pc === pc && node.drop())
 }
 
 test('reconnect: backoff is 1 2 5 10 s then every 30 s', async () => {
@@ -222,7 +219,8 @@ test('review-2 P2: the fighting pattern backs off long and keeps retrying (conte
   let fight = true
   let dials = 0
   const Real = globalThis.RTCPeerConnection
-  globalThis.RTCPeerConnection = class extends Real { constructor (...a) { super(...a); dials++; dropOnceUp(node, this, () => fight) } }
+  globalThis.RTCPeerConnection = class extends Real { constructor (...a) { super(...a); dials++ } }
+  dropOnceUp(node, () => fight)
   const errors = []
   let reconnects = 0
   let g
@@ -381,13 +379,12 @@ test('review-3 P3: close from the onerror handler on contended creates no new ba
     queueMicrotask(fn)
     return () => {}
   }
-  const Real = globalThis.RTCPeerConnection
-  globalThis.RTCPeerConnection = class extends Real { constructor (...a) { super(...a); dropOnceUp(node, this) } }
+  dropOnceUp(node)
   let g
   try {
     g = await join({ addr: node.addr, groupId: GROUP, key: me.seed, onerror: (e) => { if (e.code === 'contended') g.close() } })
     await until(() => backoffs.length >= 2, 5000)
     await tick(300)
     assert.deepEqual(backoffs, [1000, 1000], 'no 60 s backoff after close() in the callback')
-  } finally { globalThis.RTCPeerConnection = Real; g?.close() }
+  } finally { g?.close() }
 })
