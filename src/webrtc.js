@@ -126,19 +126,19 @@ export async function select (st, proto, first = new Uint8Array(0)) {
   st.write(cat(line(MSS), line(proto), first))
   if (await readLine(st) !== MSS || await readLine(st) !== proto) throw Error('protocol refused: ' + proto)
 }
-async function accept (st, handlers) {
+async function accept (st, handlers, conn) {
   if (await readLine(st) !== MSS) return st.close()
   st.write(line(MSS))
   for (;;) {
     const p = await readLine(st)
-    if (handlers[p]) { st.write(line(p)); return handlers[p](st) }
+    if (handlers[p]) { st.write(line(p)); return handlers[p](st, conn) }
     st.write(line('na'))
   }
 }
 
 /**
  * Dial a libp2p WebRTC-direct multiaddr with Ed25519 identity `seed`/`pub`.
- * `handlers` maps protocol ids to fn(stream) for streams the server opens to us.
+ * `handlers` maps protocol ids to fn(stream, conn) for streams the server opens to us.
  * `signal` (AbortSignal): aborting it closes the RTCPeerConnection at once, during the dial too, and the
  * dial rejects; the dial owns its connection and timer from the start, so nothing outlives an abort.
  */
@@ -188,7 +188,7 @@ export async function dial (addr, seed, pub, handlers, timeout = 20000, signal) 
     const hs = new Stream(pc.createDataChannel('', { negotiated: true, id: 0 }))
     let authed
     const ready = new Promise((resolve) => { authed = resolve })
-    pc.ondatachannel = (e) => { const st = open(e.channel); Promise.all([st.opened, ready]).then(() => accept(st, handlers)).catch(() => st.close()) }
+    pc.ondatachannel = (e) => { const st = open(e.channel); Promise.all([st.opened, ready]).then(() => accept(st, handlers, conn)).catch(() => st.close()) }
     const offer = await pc.createOffer()
     // v1: munge our ufrag+pwd to one "libp2p+webrtc+v1/" value the server reads from STUN.
     // v2 (browsers that refuse munged ufrags): keep ours, send our pwd inside the server ufrag.

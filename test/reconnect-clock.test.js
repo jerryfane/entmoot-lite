@@ -28,6 +28,76 @@ const dropOnceUp = (node, active = () => true) => {
   node.onsubscribe = (pc) => setTimeout(() => active() && node.pc === pc && node.drop())
 }
 
+// go-libp2p-pubsub drops a peer for good, connection still up, when reopening its gossip stream to it fails:
+// pings still pass, so only the missing gossip stream shows it.
+test('gossip lost: the node ends its gossip stream and opens none again: reported and reconnected', async () => {
+  const { me, node } = member()
+  instantBackoff()
+  clock.gossipLostMs = 200
+  const errors = []
+  let reconnects = 0
+  const g = await join({ addr: node.addr, groupId: GROUP, key: me.seed, onerror: (e) => errors.push(e), onreconnect: () => reconnects++ })
+  const got = []
+  g.on('t/#', (m) => got.push(m))
+  const first = node.pc
+  const gossip = await first.openToClient('/meshsub/1.1.0')
+  await tick()
+  gossip.close() // the node's writer to us died ...
+  await tick(100)
+  assert.equal(node.pc, first, 'not before gossipLostMs')
+  await until(() => reconnects === 1, 3000) // ... and never came back
+  assert.deepEqual(errors.map((e) => e.code), ['gossip_lost'])
+  assert.notEqual(node.pc, first)
+  await node.live(await msg('live on the new connection'))
+  await until(() => got.length === 1)
+  g.close()
+})
+
+test('gossip lost: a gossip stream that comes back in time keeps the connection; one never opened is not watched', async () => {
+  const { me, node } = member()
+  clock.gossipLostMs = 200
+  const errors = []
+  const g = await join({ addr: node.addr, groupId: GROUP, key: me.seed, onerror: (e) => errors.push(e) })
+  const got = []
+  g.on('t/#', (m) => got.push(m))
+  await tick(400)
+  assert.equal(g.connected, true, 'a node that has not opened its gossip stream yet is not a lost one')
+  const first = node.pc
+  ;(await first.openToClient('/meshsub/1.1.0')).close()
+  await tick(50)
+  await node.live(await msg('on the new gossip stream')) // a new stream, within gossipLostMs
+  await until(() => got.length === 1)
+  await tick(400)
+  assert.equal(node.pc, first)
+  assert.equal(g.connected, true)
+  assert.deepEqual(errors, [])
+  g.close()
+})
+
+test('gossip lost: the wait counts from the last gossip stream ending, not from an earlier one', async () => {
+  const { me, node } = member()
+  instantBackoff()
+  clock.gossipLostMs = 400
+  const errors = []
+  let reconnects = 0
+  const g = await join({ addr: node.addr, groupId: GROUP, key: me.seed, onerror: (e) => errors.push(e), onreconnect: () => reconnects++ })
+  const first = node.pc
+  const a = await first.openToClient('/meshsub/1.1.0')
+  const b = await first.openToClient('/meshsub/1.1.0')
+  a.close() // b still carries gossip: nothing to wait for
+  await tick(300)
+  b.close() // the last one: the wait starts now ...
+  await tick(100)
+  const c = await first.openToClient('/meshsub/1.1.0') // ... and ends, a new one came
+  await tick(100)
+  c.close() // starts again
+  await tick(300) // 800 ms after a, 500 after b, 300 after c
+  assert.equal(node.pc, first, 'dropped before gossipLostMs had passed since the last stream ended')
+  await until(() => reconnects === 1, 3000)
+  assert.deepEqual(errors.map((e) => e.code), ['gossip_lost'])
+  g.close()
+})
+
 test('reconnect: backoff is 1 2 5 10 s then every 30 s', async () => {
   const { me, node } = member()
   const Real = globalThis.RTCPeerConnection
