@@ -165,7 +165,13 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
     // identify: tell the node we speak gossipsub, or it never adds us as a pubsub peer
     '/ipfs/id/1.0.0': (st) => { st.write(lp(pb([[1, pb([[1, 1], [2, pub]])], [3, ['/ipfs/id/1.0.0', MESHSUB]], [5, 'ipfs/0.1.0'], [6, 'entmoot-lite/0.1']]))); st.end() },
     // one bad RPC (or a bug) must not end live delivery silently: report it and keep reading
-    [MESHSUB]: async (st) => { for (;;) { const b = await st.lp(); try { await onRpc(b) } catch (e) { onerror(e) } } }
+    [MESHSUB]: async (st, c) => {
+      c.gossipIn = (c.gossipIn || 0) + 1
+      c.gossipWait?.cancel() // the node is writing to us again
+      try {
+        for (;;) { const b = await st.lp(); try { await onRpc(b) } catch (e) { onerror(e) } }
+      } finally { c.gossipIn--; watchGossip(c) }
+    }
   }
 
   // Entmoot sync protocols: one JSON line, half-close, one JSON reply. Errors carry the reply.
@@ -298,6 +304,8 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
       ctl.signal.removeEventListener('abort', abort)
       conn = c; out = o; r = m
       c.at = Date.now()
+      // a gossip stream that already came and went before this point is watched from now on
+      if (c.gossipIn === 0) watchGossip(c)
       established = true
       announce()
       if (feedMode) openFeed(c); else subscribe()
@@ -313,6 +321,23 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
   }
 
   // ---- losing the node and finding it again ------------------------------------------------------
+  /**
+   * The node writes gossip to us on one stream it opens. When that stream dies it opens another, but
+   * go-libp2p-pubsub drops a peer for good, while its connection stays up, once opening that stream fails
+   * (or after 4 retries within 10 min). Pings still pass, so nothing else would notice: we would stay
+   * connected and get no live messages, and the node would forget our subscription. So once the node's
+   * gossip stream has ended and none follows within clock.gossipLostMs, the connection is made again.
+   */
+  const watchGossip = (c) => {
+    if (c.gossipIn || c.gossipWait || c !== conn || closing) return
+    const w = c.gossipWait = wait(clock.gossipLostMs, 'deadline')
+    w.then(() => {
+      if (c.gossipWait === w) c.gossipWait = null
+      if (c.gossipIn || c !== conn || closing) return
+      onerror(Object.assign(Error('the node stopped sending gossip on this connection; reconnecting'), { code: 'gossip_lost' }))
+      dropped(c)
+    })
+  }
   const keepalive = async (c) => {
     while (c === conn && !closing) {
       await wait(clock.pingMs, 'ping')

@@ -43,6 +43,11 @@ g.close()
   - **Drop detection:** a failed or closed WebRTC connection, or a libp2p ping (`/ipfs/ping/1.0.0`, every 15 s)
     that gets no answer within 10 s. The ping is what notices a restarted node: the new process answers ICE on the
     same port, so the old connection still looks connected.
+  - **Lost gossip:** the node sends gossip on a stream it opens to us and opens a new one when that stream dies.
+    But go-libp2p-pubsub drops a peer for good, with its connection still up, once reopening that stream fails.
+    Pings still pass, so the page would stay connected and get no live messages. So when the node's gossip
+    stream has ended and no new one comes within 20 s, `onerror` gets `code: 'gossip_lost'` and the client
+    connects again. A node that has not opened its gossip stream yet is not treated as lost.
   - **Attempt deadline:** each attempt (dial, membership, subscription) gets 30 s, and the dial's own timeout is
     clamped under it. An attempt that runs out is aborted: its RTCPeerConnection is closed, during the dial too,
     before the next attempt dials. So a node that accepts the connection but never answers can't stall it.
@@ -298,6 +303,9 @@ ENTMOOTD=/path/to/entmootd E2E_DIR=/tmp/el-e2e E2E_PUBLIC_IP=<your public IPv4> 
   `test/member-node.js`):
   - **Drop and recovery:** after a dropped connection, the client dials again, subscribes on the new connection,
     delivers the stored message it missed once (late), then live messages again.
+  - **Lost gossip:** a node gossip stream that ends with none after it within the wait is reported
+    (`gossip_lost`) and the connection made again, with live messages on the new one; one replaced in time keeps
+    the connection; the wait counts from the last stream ending; a node that never opened one is not watched.
   - **Timing and control:** the backoff (1, 2, 5, 10, then 30 s); offline `publish`/`history` rejecting with
     `offline`; `close()` during the backoff; a removed member giving up; a node that stops answering pings.
   - **Review fixes:** `close()` during an attempt that is still waiting for membership; an attempt that never gets
