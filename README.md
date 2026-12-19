@@ -175,15 +175,19 @@ Only what Entmoot needs, in `src/`:
   - the pubsub message id `sha256("entmoot/pubsub-envelope/v2\0"‖data)`;
   - topic patterns, and Go's `ValidTopic` for publishing.
 - **`index.js`**: `join()` uses these Entmoot protocols:
-  - `/entmoot/membership/1`: the roster, with checkpoint and record pages walked to completion.
-    - **Am I a member?** The client asks without the invite. The node answers a capability-less request only for a
-      key that its own roster projection counts as a member (joins, rekeys, removals, bans: Go's rules exactly), so
-      the client does not fold the roster itself.
-    - **Before joining:** the invite authorizes the roster read.
+  - `/entmoot/membership/1`: membership and the canonical head; the whole roster (checkpoint and record pages
+    walked to completion) only for `g.roster()` and the stale-join retry.
+    - **Am I a member?** The client asks without the invite, on every connect. The node answers a capability-less
+      request only for a key that its own roster projection counts as a member (joins, rekeys, removals, bans: Go's
+      rules exactly), so the client does not fold the roster itself. The request names a checkpoint sequence past
+      any the node has and a record cursor past every record, so the answer carries neither: its cost does not
+      grow with the roster, which in an open group with a fresh key per visit gains a member on every visit.
   - `/entmoot/membership-push/1`: a self-signed `join` record carrying the invite, exactly as `entmootd join` sends
     it.
-    - **Timestamp:** above the canonical checkpoint and every record the node holds, like the node's own record
-      writer (`membership/group.go`). Otherwise a browser clock that is behind gets the record refused as stale.
+    - **Timestamp:** now. The node refuses a record its canonical checkpoint covers (dated at or before it), which
+      only happens when the browser clock is behind the node's. Then the client reads the roster with the invite
+      and pushes again, dated above the canonical checkpoint and every record the node holds, like the node's own
+      record writer (`membership/group.go`). Any other refusal is final.
     - **Confirmation:** the join counts only once the node serves us as a member.
   - `/entmoot/history/2`:
     - **`list`:** pages are walked. An expired snapshot token is dropped and the walk retried, and a changed
@@ -292,7 +296,8 @@ ENTMOOTD=/path/to/entmootd E2E_DIR=/tmp/el-e2e E2E_PUBLIC_IP=<your public IPv4> 
 - **Join, membership, history and publish** (`test/join.test.js`), against a scripted fake `entmootd`
   (`test/fake-node.js`) that runs the real dialer, Noise and multistream code over in-memory data channels:
   - roster paging and rekeys;
-  - the join timestamp floor;
+  - join and connect reading no roster pages, however big the group;
+  - the stale-join retry above the checkpoint and newest record, and no retry for other refusals;
   - cleanup when `join()` fails;
   - truncated and foreign history bodies;
   - expired snapshots;
