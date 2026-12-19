@@ -97,6 +97,7 @@ test('feed: g.feed() replaces the patterns on the open stream; [] stops it; feed
   assert.throws(() => g.feed(['t/#/x']), /patterns/)
   assert.throws(() => g.feed(Array(65).fill('t')), /patterns/)
   g.close()
+  await assert.rejects(join({ addr: node.addr, groupId: GROUP, key: me.seed, feed: 't/a' }), /patterns/, 'a lone string is refused')
   const plain = await join({ addr: node.addr, groupId: GROUP, key: me.seed })
   assert.throws(() => plain.feed(['t/a']), /needs join/)
   plain.close()
@@ -105,6 +106,8 @@ test('feed: g.feed() replaces the patterns on the open stream; [] stops it; feed
 test('feed: a drop notice is reported and refilled from recent, without repeating delivered messages', async () => {
   const { me, node } = feedNode()
   const drops = []
+  node.messages.push(await msg('stored before the join')) // history, not a missed live message
+  await tick()
   const g = await join({ addr: node.addr, groupId: GROUP, key: me.seed, feed: ['t/a'], ondropped: (n) => drops.push(n) })
   const got = []
   g.on('t/a', (m) => got.push(m))
@@ -118,6 +121,38 @@ test('feed: a drop notice is reported and refilled from recent, without repeatin
   assert.deepEqual(drops, [3])
   assert.deepEqual(node.recents.map((r) => [r.topics, r.limit]), [[['t/a'], 256]])
   assert.deepEqual(got.map((m) => [m.text.replace(/ \d+$/, ''), !!m.late]), [['seen live', false], ['lost in the queue', true]])
+  g.close()
+})
+
+test('feed: a burst of drop notices makes one refill and at most one more', async () => {
+  const { me, node } = feedNode()
+  const drops = []
+  const g = await join({ addr: node.addr, groupId: GROUP, key: me.seed, feed: ['t/a'], ondropped: (n) => drops.push(n) })
+  await until(() => node.feeds[0]?.requests.length === 1)
+  node.feeds[0].write(enc('{"dropped":1}\n{"dropped":2}\n{"dropped":3}\n{"dropped":4}\n'))
+  await until(() => drops.length === 4)
+  await until(() => node.recents.length === 2)
+  await tick(); await tick()
+  assert.equal(node.recents.length, 2)
+  g.close()
+})
+
+test('feed: a malformed line is reported and skipped; messages outside the patterns are dropped', async () => {
+  const { me, node } = feedNode()
+  const errors = []
+  const g = await join({ addr: node.addr, groupId: GROUP, key: me.seed, feed: ['t/b'], onerror: (e) => errors.push(e) })
+  const got = []
+  g.on('t/#', (m) => got.push(m))
+  await until(() => node.feeds[0]?.requests.length === 1)
+  node.feeds[0].send({ message: await msg('for t/a, not asked for') })
+  node.feeds[0].write(enc('null\nnot json\n'))
+  await until(() => errors.length === 1)
+  assert.deepEqual(got, [])
+  g.feed(['t/a'])
+  await until(() => node.feeds[0].requests.length === 2)
+  node.feeds[0].send({ message: await msg('after the bad line') })
+  await until(() => got.length === 1)
+  assert.equal(node.feeds.length, 1, 'the same feed went on')
   g.close()
 })
 
@@ -169,13 +204,18 @@ test('recent: verified messages of this group that match, oldest first', async (
   g.close()
 })
 
-test('recent: the request carries the patterns and a limit of at most 256', async () => {
+test('recent: the request carries the patterns and a limit of 1 to 256; the reply is cut to the newest n', async () => {
   const { me, node } = feedNode()
   const g = await join({ addr: node.addr, groupId: GROUP, key: me.seed })
   await g.recent(['t/a', 'u/#'], 1000)
   await g.recent(['t/a'])
+  await g.recent(['t/a'], 0)
+  await g.recent(['t/a'], NaN)
   assert.deepEqual(node.recents.map((r) => [r.version, r.mode, r.group_id, r.topics, r.limit]),
-    [[2, 'recent', GROUP, ['t/a', 'u/#'], 256], [2, 'recent', GROUP, ['t/a'], 64]])
+    [[2, 'recent', GROUP, ['t/a', 'u/#'], 256], [2, 'recent', GROUP, ['t/a'], 64], [2, 'recent', GROUP, ['t/a'], 1], [2, 'recent', GROUP, ['t/a'], 1]])
+  for (const t of ['one', 'two', 'three']) { node.messages.push(await msg(t)); await tick() }
+  node.handlers['/entmoot/history/2'] = (req) => ({ version: 2, request_id: req.request_id, messages: node.messages })
+  assert.deepEqual((await g.recent(['t/a'], 2)).map((m) => m.text.replace(/ \d+$/, '')), ['two', 'three'])
   g.close()
 })
 

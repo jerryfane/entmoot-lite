@@ -25,6 +25,8 @@ const checkPatterns = (p) => {
   if (!Array.isArray(p) || p.length > MAX_PATTERNS || !p.every(validPattern)) throw Error('topic patterns: an array of at most 64 valid patterns')
   return [...p]
 }
+/** whether one of message m's topics matches one of the patterns */
+const fits = (m, p) => Array.isArray(m?.topics) && m.topics.some((t) => p.some((q) => match(q, t)))
 /** waits before reconnect attempts 1, 2, 3, 4, then every 30 s */
 const RETRY_MS = [1000, 2000, 5000, 10000, 30000]
 /** after a reconnect, stored messages this long before the drop are checked for ones we missed */
@@ -80,8 +82,11 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
   const topic = await pubsubTopic(groupId)
   const subs = []; const seen = new Set(); let out
   const delivered = new Set() // Entmoot ids delivered to on() or published by us: each message once
-  const feedMode = !!feed
-  let patterns = Array.isArray(feed) ? checkPatterns(feed) : []
+  const feedMode = feed !== undefined && feed !== false
+  let patterns = feedMode && feed !== true ? checkPatterns(feed) : []
+  // when the current patterns took effect: older stored messages are history, not missed live ones
+  let feedSince = Date.now()
+  let refilling = false; let refillAgain = false
   let feedNow = null // the current feed: { c: its connection, st: its stream once open }
   let seq = BigInt(Date.now()) * 1000000n
   let conn; let r; let closing = false; let joinedAt = 0
@@ -182,10 +187,14 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
       f.st = st
       if (sent !== patterns) st.write(feedLine()) // g.feed() was called while the stream opened
       for (;;) {
-        const fr = JSON.parse(dec(await st.line()))
-        if (fr.error) throw Error(FEED + ': ' + fr.error)
-        if (fr.message) await accept(fr.message)
-        else if (fr.dropped > 0) refill(fr.dropped)
+        const line = await st.line()
+        // only an error frame or the stream's end stops the feed; one bad line is reported and skipped
+        try {
+          const fr = JSON.parse(dec(line))
+          if (fr?.error) throw Object.assign(Error(FEED + ': ' + fr.error), { fatal: true })
+          if (fits(fr?.message, patterns)) await accept(fr.message)
+          else if (fr?.dropped > 0) refill(fr.dropped)
+        } catch (e) { if (e.fatal) throw e; onerror(e) }
       }
     } catch (e) {
       // the connection's end is reported (and the feed reopened) by the reconnect; g.feed([]) is no error
@@ -195,21 +204,31 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
       if (feedNow === f) feedNow = null
     }
   }
-  /** the node dropped n feed messages: deliver (late) the newest matching ones we never got */
+  /** deliver (late) the newest stored messages matching the patterns that we never got, from since on */
+  const lateFromRecent = async (since) => {
+    since = Math.max(since, feedSince)
+    for (const m of await recent(patterns, RECENT_MAX)) if (m.timestamp >= since) deliver({ ...m, late: true })
+  }
+  /** the node dropped n feed messages: refill, one fetch at a time (a burst of notices makes one more) */
   const refill = async (n) => {
     if (ondropped) try { ondropped(n) } catch (e) { onerror(e) }
-    try { for (const m of await recent(patterns, RECENT_MAX)) deliver({ ...m, late: true }) } catch (e) { onerror(e) }
+    if (refilling) { refillAgain = true; return }
+    refilling = true
+    do {
+      refillAgain = false
+      try { await lateFromRecent(feedSince) } catch (e) { onerror(e) }
+    } while (refillAgain && !closing)
+    refilling = false
   }
-  /** newest n verified stored messages matching any of the patterns, oldest first (history mode "recent") */
+  /** newest n (1 to 256) verified stored messages matching any of the patterns, oldest first (history mode "recent") */
   const recent = async (p, n = 64) => {
     p = checkPatterns(p)
     if (!p.length) return []
-    const res = await rpc(HISTORY, { version: 2, mode: 'recent', topics: p, limit: Math.min(n, RECENT_MAX) })
+    n = Math.min(RECENT_MAX, Math.max(1, Math.trunc(n) || 1))
+    const res = await rpc(HISTORY, { version: 2, mode: 'recent', topics: p, limit: n })
     const got = []
-    for (const m of res.messages || []) {
-      if (m?.group_id === groupId && m.topics?.some((t) => p.some((q) => match(q, t))) && await verify(m)) got.push(decode(m))
-    }
-    return got.sort((a, b) => a.timestamp - b.timestamp)
+    for (const m of res.messages || []) if (m?.group_id === groupId && fits(m, p) && await verify(m)) got.push(decode(m))
+    return got.sort((a, b) => a.timestamp - b.timestamp).slice(-n)
   }
   /** the whole /entmoot/membership/1 answer: checkpoint and record pages walked to completion */
   const roster = async (c, capability) => {
@@ -337,10 +356,7 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
   }
   /** deliver (late) every stored message since `since` that was never delivered, oldest first */
   const catchUp = async (since) => {
-    if (feedMode) {
-      for (const m of await recent(patterns, RECENT_MAX)) if (m.timestamp >= since) deliver({ ...m, late: true })
-      return
-    }
+    if (feedMode) return lateFromRecent(since)
     const ids = await listIds()
     const got = []
     const wanted = (m) => m.timestamp >= since && !delivered.has(m.id) && subs.some(([p]) => m.topics?.some((t) => match(p, t)))
@@ -449,6 +465,7 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
       if (!feedMode) throw Error('feed() needs join({ feed })')
       if (stopped) throw stopped
       patterns = checkPatterns(p)
+      feedSince = Date.now()
       if (!patterns.length) { feedNow?.st?.close(); feedNow = null } else if (feedNow?.st) feedNow.st.write(feedLine()); else if (conn) openFeed(conn)
       return g
     },
