@@ -109,12 +109,15 @@ await g.publish('world/r/4/move', '…')   // publishing is unchanged
   second; a later one waits.
 - **Falling behind:** a node keeps 256 messages queued per feed. If the page reads too slowly, it drops the oldest
   and says how many. The client then calls `ondropped(n)` and delivers, late (`msg.late === true`), the messages
-  among the newest 256 matching ones that it never delivered and that are not older than the current patterns
-  (the `join()` or last `g.feed()`, by message timestamp). Older ones are history: ask `g.recent()` for them. A
-  burst of notices runs one refill at a time, plus at most one more after it. A refill that gets no reply in 30 s
-  (its connection died under it) is given up, so the next notice fetches again.
+  among the newest 256 matching ones that it never delivered. A message older (by its timestamp) than the
+  pattern that matches it (when `join()` or `g.feed()` first asked for that pattern; a pattern kept across
+  `g.feed()` calls keeps its time) is history, not a missed live message: ask `g.recent()` for those. A burst of
+  notices runs one refill at a time, plus at most one more after it.
 - **Reconnect:** the feed opens again on the new connection with the current patterns. The catch-up asks for the
-  newest 256 matching messages (history mode `recent`) instead of listing the whole group history.
+  newest 256 matching messages (history mode `recent`) instead of listing the whole group history, with the
+  same per-pattern rule on top of its own 30 s window.
+- **A dropped connection** fails every request still waiting on it (`connection closed`), since a closed
+  RTCPeerConnection does not close its data channels; so no refill, `recent()` or `history()` waits forever.
 - **`g.recent(patterns, n = 64)`** works in either mode. `n` is taken as 1 to 256. It returns at most the newest
   `n` messages of this group whose signature verifies and whose topics match `patterns`.
 - **Checks:** feed messages too must match the current patterns, besides the group and the signature; ones for
@@ -306,10 +309,14 @@ ENTMOOTD=/path/to/entmootd E2E_DIR=/tmp/el-e2e E2E_PUBLIC_IP=<your public IPv4> 
   - live messages come from the feed: forged and other-group ones are dropped, a line split across frames is one
     message, no SUBSCRIBE is sent, and publishing still gossips;
   - `g.feed()` replaces the patterns on the same stream (also while it opens), `[]` stops it without an error;
-  - a `dropped` notice calls `ondropped` and refills late from `recent` without repeats, nothing from before the
-    current patterns, and a burst of notices makes at most two fetches; an error frame reaches `onerror`, a
-    malformed line is reported and skipped, and a message outside the patterns is dropped;
-  - after a reconnect the feed reopens with the current patterns and the catch-up uses `recent`, not `list`;
+  - a `dropped` notice calls `ondropped` and refills late from `recent` without repeats, nothing from before its
+    pattern was asked for, and a burst of notices makes at most two fetches; a refill cut off by a dropped
+    connection does not stop later ones; an error frame reaches `onerror` and ends the feed, a malformed line is
+    reported and skipped, and a message outside the patterns is dropped;
+  - after a reconnect the feed reopens with the current patterns and the catch-up uses `recent`, not `list`; a
+    pattern kept by `g.feed()` while offline keeps its catch-up, a pattern added while offline gets none from
+    before it was asked for;
+  - a request waiting on a connection that drops rejects with `connection closed`;
   - `g.recent()` keeps only verified, matching messages of this group, oldest first, and asks for at most 256.
 - **The built module** (`test/dist.test.js`): `dist/entmoot-lite.js` inlined as a classic script.
   - **Scope:** it adds no globals besides its API.

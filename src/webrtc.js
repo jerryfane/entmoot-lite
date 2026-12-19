@@ -144,14 +144,22 @@ export async function dial (addr, seed, pub, handlers, timeout = 20000, signal) 
   const a = parseAddr(addr)
   if (signal?.aborted) throw signal.reason ?? Error('dial aborted')
   const pc = new RTCPeerConnection()
-  let ended
+  let gone
+  // A closed RTCPeerConnection does not close its data channels, so a read on one would wait forever:
+  // when the connection ends, every stream still open on it fails, and so does whoever awaits it.
+  const streams = new Set()
+  const ended = () => { gone(); for (const st of streams) st.fail(Error('connection closed')); streams.clear() }
+  const open = (dc) => {
+    for (const s of streams) if (s.dc.readyState === 'closed') streams.delete(s)
+    const st = new Stream(dc); streams.add(st); return st
+  }
   const conn = {
     pc,
     version: 1, // WebRTC-direct ufrag scheme used (2 when the browser refuses SDP munging)
     /** resolves once the connection is gone: ICE failed or disconnected, the node closed it, or close() */
-    closed: new Promise((resolve) => { ended = resolve }),
+    closed: new Promise((resolve) => { gone = resolve }),
     async stream (proto, first) {
-      const st = new Stream(pc.createDataChannel(''))
+      const st = open(pc.createDataChannel(''))
       try {
         await st.opened
         await select(st, proto, first)
@@ -178,7 +186,7 @@ export async function dial (addr, seed, pub, handlers, timeout = 20000, signal) 
     const hs = new Stream(pc.createDataChannel('', { negotiated: true, id: 0 }))
     let authed
     const ready = new Promise((resolve) => { authed = resolve })
-    pc.ondatachannel = (e) => { const st = new Stream(e.channel); Promise.all([st.opened, ready]).then(() => accept(st, handlers)).catch(() => st.close()) }
+    pc.ondatachannel = (e) => { const st = open(e.channel); Promise.all([st.opened, ready]).then(() => accept(st, handlers)).catch(() => st.close()) }
     const offer = await pc.createOffer()
     // v1: munge our ufrag+pwd to one "libp2p+webrtc+v1/" value the server reads from STUN.
     // v2 (browsers that refuse munged ufrags): keep ours, send our pwd inside the server ufrag.
