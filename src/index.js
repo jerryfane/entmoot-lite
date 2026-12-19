@@ -371,10 +371,11 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
    */
   const watchOut = (c, o) => {
     const at = Date.now()
-    o.failed.then(async () => {
+    o.failed.then(async (e) => {
       if (c !== conn || closing || out !== o) return
       out = null // publish reports offline until the new stream is up
-      onerror(Object.assign(Error('the node ended our gossip stream; opening a new one'), { code: 'subscription_lost' }))
+      // e tells a node reset ('stream reset') from a channel the browser or the node closed without one
+      onerror(Object.assign(Error(`our gossip stream to the node ended (${e.message}); opening a new one`), { code: 'subscription_lost', cause: e }))
       if (Date.now() - at < SHORT_MS && c.outAt) return dropped(c)
       try {
         const o2 = await c.stream(MESHSUB)
