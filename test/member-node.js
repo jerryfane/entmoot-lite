@@ -33,7 +33,7 @@ export function member () {
   node.handlers['/entmoot/history/2'] = (req) => req.mode === 'list'
     ? { version: 2, request_id: req.request_id, ids: node.messages.map((m) => m.id) }
     : { version: 2, request_id: req.request_id, messages: node.messages.filter((m) => req.ids.includes(m.id)) }
-  node.raw['/meshsub/1.1.0'] = async (s) => { const pc = node.pc; for (;;) if (unpb(await s.lp())[1]) node.subscribed.push(pc) }
+  node.raw['/meshsub/1.1.0'] = async (s) => { const pc = node.pc; for (;;) if (unpb(await s.lp())[1]) { node.subscribed.push(pc); node.onsubscribe?.(pc) } }
   node.drop = () => { node.pc.connectionState = 'failed'; node.pc.onconnectionstatechange() }
   node.live = async (m) => (await node.pc.openToClient('/meshsub/1.1.0')).write(await gossip(m))
   return { me, node }
