@@ -99,6 +99,8 @@ export function fakeNode () {
     addr: `/ip4/127.0.0.1/udp/1/webrtc-direct/certhash/u${b64url(cat(Uint8Array.of(0x12, 32), certhash))}/p2p/${peer}`,
     handlers: {},
     raw: {},
+    /** test helper: resolves, once the client creates its next data channel, with a function that opens it */
+    holdNext () { return new Promise((resolve) => { node.hold = resolve }) },
     channels: [], // server ends of client-opened channels, with the protocol they asked for
     errors: [],
     requests: [],
@@ -132,7 +134,9 @@ export function fakeNode () {
   globalThis.RTCPeerConnection = class {
     constructor () { node.pc = this; this.connectionState = 'new' }
     createDataChannel (label, init = {}) {
-      const [a, b, errors] = dcPair()
+      const hold = node.hold; node.hold = null
+      const [a, b, errors] = dcPair({ open: !hold })
+      hold?.(() => { for (const c of [a, b]) if (c.readyState === 'connecting') { c.readyState = 'open'; c.fire('open') } })
       node.errors = errors
       const st = new Stream(b)
       if (init.negotiated) serveNoise(st).catch((e) => node.errors.push(e))

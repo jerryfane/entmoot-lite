@@ -380,11 +380,12 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
       let o2
       try { o2 = await c.stream(MESHSUB) } catch { return dropped(c) }
       if (c !== conn || closing) return o2.close()
-      // cause: the stream's error (Stream.err), which tells a reset by the node from a channel closed without one
-      onerror(Object.assign(Error(`our gossip stream to the node ended (${e.message}); opened a new one`), { code: 'subscription_lost', cause: e }))
       out = o2
       watchOut(c, o2, true)
       if (!feedMode) subscribe()
+      // last: the user callback may call close() or publish
+      // cause: the stream's error (Stream.err), which tells a reset by the node from a channel closed without one
+      onerror(Object.assign(Error(`our gossip stream to the node ended (${e.message}); opened a new one`), { code: 'subscription_lost', cause: e }))
     })
   }
   /**
