@@ -11,5 +11,7 @@ export const clock = {
   /** the node's gossip stream to us ended and no new one came for this long: the node dropped us; reconnect */
   gossipLostMs: 20000,
   /** nothing from the node on our topic for this long: send SUBSCRIBE again (checked at each ping) */
-  resubscribeMs: 30000
+  resubscribeMs: 30000,
+  /** a replacement for our gossip stream to the node ended within this long: the node keeps refusing it; reconnect */
+  outLostMs: 30000
 }

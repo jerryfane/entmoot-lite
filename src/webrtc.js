@@ -49,7 +49,10 @@ export class Stream {
       dc.onerror = dc.onclose = () => { if (this.eof) this.wake(); else this.fail(Error('channel closed')) }
     })
     this.opened.catch(() => {}) // awaited by whoever needs it; a channel nobody waits on may just close
-    /** resolves with the error once the stream has failed: reset, closed without FIN, or its connection ended */
+    /**
+     * resolves with `err` once the stream has failed: its channel closed without FIN (a go-libp2p Reset closes it
+     * after the RESET, and `err` then says 'stream reset'), a malformed frame, or its connection ended
+     */
     this.failed = new Promise((resolve) => { this.onfail = resolve })
     dc.onmessage = (e) => {
       if (dc.readyState === 'closed') return
