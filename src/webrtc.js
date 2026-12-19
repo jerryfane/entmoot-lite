@@ -3,7 +3,7 @@
 import { random } from './crypto.js'
 import { respond, pubProto } from './noise.js'
 import { pb, unpb } from './pb.js'
-import { cat, enc, dec, eq, lp, unb58, unb64, hex, uvarint } from './util.js'
+import { cat, enc, dec, eq, lp, unb58, unb64, hex, uvarint, varint } from './util.js'
 
 const LIMIT = 16384 // SDP max-message-size: no frame from the peer can be larger
 const MAX = LIMIT - 8 // payload per frame we send, minus pb + varint overhead
@@ -31,7 +31,7 @@ export const serverSdp = ({ ipv, ip, port, hash }, ufrag) => [
 
 /**
  * A libp2p stream on one RTCDataChannel: a byte stream of varint-length-prefixed pb
- * {flag=1, message=2} frames (go-libp2p writes prefix and frame as separate SCTP messages).
+ * {flag=1, message=2} frames (both sides send prefix and frame as separate SCTP messages).
  * Read half: `eof` after the peer's FIN, `err` after RESET, a malformed frame or a close
  * without FIN. Write half: `wr` once the peer acknowledged our FIN or sent STOP_SENDING.
  * The channel closes when both halves are done.
@@ -77,7 +77,10 @@ export class Stream {
   }
 
   fail (e) { this.err ||= e; this.refuse(e); this.onfail(this.err); this.close(); this.wake() }
-  frame (fields) { if (this.dc.readyState === 'open') this.dc.send(lp(pb(fields))) }
+  // The length prefix and the frame go as two messages, as go-libp2p sends them: its reader takes each SCTP
+  // message whole into a 4 KiB buffer unless it already knows the frame's length, and fails the stream
+  // ('short buffer') on a larger message that starts with a prefix, so the node reset any frame over 4 KiB.
+  frame (fields) { if (this.dc.readyState === 'open') { const f = pb(fields); this.dc.send(varint(f.length)); this.dc.send(f) } }
   write (b) { for (let i = 0; i < b.length; i += MAX) this.frame([[2, b.subarray(i, i + MAX)]]) }
   /** close our write half (FIN); the data channel closes once the remote acknowledges. */
   end () { this.frame([[1, 0]]) }

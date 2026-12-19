@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process'
 import { Stream } from '../src/webrtc.js'
 import { respond } from '../src/noise.js'
 import { pb, unpb } from '../src/pb.js'
-import { varint, cat } from '../src/util.js'
+import { varint, cat, uvarint } from '../src/util.js'
 import { dcPair, settled, tick } from './fake-node.js'
 
 const SRC = new URL('../src/', import.meta.url).href
@@ -79,7 +79,7 @@ test('remote RESET ends only the read half; our write half stays usable', async 
   assert.ok((await settled(st.read(1))).e, 'read fails after reset')
   assert.equal(dc.readyState, 'open')
   st.write(Uint8Array.of(7))
-  assert.equal(dc.sent.length, 1, 'response still sent')
+  assert.deepEqual([...cat(...dc.sent)], [...frame([[2, Uint8Array.of(7)]])], 'response still sent')
   st.end() // our FIN; the remote's FIN_ACK completes the write half
   deliver(dc, frame([[1, 3]]))
   assert.equal(dc.readyState, 'closed')
@@ -89,7 +89,24 @@ test('clean FIN delivers buffered data, then EOF', async () => {
   const dc = fakeDC(); const st = new Stream(dc)
   deliver(dc, cat(frame([[2, Uint8Array.of(1, 2)]]), frame([[1, 0]])))
   assert.deepEqual([...await st.all()], [1, 2])
-  assert.deepEqual([...dc.sent.at(-1)], [...frame([[1, 3]])], 'FIN_ACK sent')
+  assert.deepEqual([...cat(...dc.sent.slice(-2))], [...frame([[1, 3]])], 'FIN_ACK sent')
+})
+
+// go-libp2p reads each SCTP message whole into a 4 KiB buffer unless it already knows the frame's length
+// (the prefix it just read): a larger message that starts with a prefix fails its stream ('short buffer')
+test('each frame goes as its length prefix, then the frame alone, so go-libp2p can read frames over 4 KiB', () => {
+  const dc = fakeDC(); const st = new Stream(dc)
+  const data = Uint8Array.from({ length: 20000 }, (_, i) => i)
+  st.write(data)
+  const got = []
+  for (let i = 0; i < dc.sent.length; i += 2) {
+    const [n, len] = uvarint(dc.sent[i], 0)
+    assert.equal(len, dc.sent[i].length, 'a message with a prefix holds nothing else')
+    assert.equal(n, dc.sent[i + 1].length, 'the next message is exactly the frame')
+    got.push(unpb(dc.sent[i + 1])[2][0])
+  }
+  assert.ok(dc.sent.some((m) => m.length > 4096), 'frames over 4 KiB are sent')
+  assert.deepEqual([...cat(...got)], [...data])
 })
 
 test('a channel closed without FIN is an error, not EOF', async () => {
