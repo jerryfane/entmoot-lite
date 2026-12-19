@@ -112,6 +112,10 @@ try {
   if (cfg.feed) { R.recent = (await g.recent(['world/#'], 10)).map((m) => m.text); step('recent', { n: R.recent.length }) }
   R.published = await g.publish('world/chat', cfg.say)
   step('published', { id: R.published })
+  // an RPC over 4 KiB (6000 bytes of content, base64 in the signed JSON), like a sealed game offer: go-libp2p
+  // reset our gossip stream on frames that size (short buffer); under the default 8192-byte content limit
+  R.big = await g.publish('world/chat', cfg.say + ' big ' + 'x'.repeat(6000))
+  step('published big', { id: R.big })
 } catch (e) { R.errors.push(String(e && e.stack || e)) }
 R.done = true
 </script>`
@@ -147,11 +151,13 @@ async function phase (name, who, { withInvite, args = [], golden, version = 1, e
   await until(async () => (await R()).live.some((m) => m.id === sent.message_id), 20000, name + ' live message')
   const liveMs = Date.now() - t
   await until(() => stored().some((m) => m.message_id === r.published), 20000, name + ' browser message stored by node')
+  await until(() => stored().some((m) => m.message_id === r.big), 20000, name + ' browser 6 KB message stored by node')
   r = await R()
   await frame.evaluate(() => window.G.close())
   await browser.close()
   results[name] = { browser: `${engine} ${browser.version()}`, origin: r.origin, steps: r.steps, history: r.history.length, lastHistory: r.history.slice(-3).map((m) => m.text), recent: r.recent?.length, liveMs, live: r.live.map((m) => m.text), published: r.published, storedByNode: true, pageErrors: errs, notes: r.notes }
   log(name, JSON.stringify(results[name]))
+  if (r.notes?.some((n) => n.includes('gossip stream'))) fail(`${name}: the node ended our gossip stream: ${r.notes.join('; ')}`)
   if (r.origin !== 'null') fail('frame origin is not opaque: ' + r.origin)
   if (r.steps[0].webrtcDirect !== 'v' + version) fail(`${name}: expected WebRTC-direct v${version}, got ${r.steps[0].webrtcDirect}`)
   if (golden) writeFileSync(golden, JSON.stringify({ captured: new Date().toISOString(), entmootd: 'entmoot main 281b884 (#252)', group: GROUP, ...r.golden }, null, 1) + '\n')
