@@ -264,14 +264,32 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
     } while (!r.complete)
     return { ...r, checkpoints: [...cps.values()], records: [...recs.values()] }
   }
+  /**
+   * The canonical head and our standing, without the roster, which grows with every member ever (an open
+   * group with a fresh key per visit gains one per visit) while this runs on every connect. A sequence past
+   * any checkpoint means no checkpoint comes back; the cursor sends only records dated after `after`.
+   * With the head from a previous answer the node reads only the records after it; without one, a joiner's
+   * first ask takes Go handleMembership's "checkpoint we do not hold, at or beyond our own sequence"
+   * branch, which walks the retained window to send none of it.
+   */
+  const standing = (c, capability, after = Number.MAX_SAFE_INTEGER) => rpcOn(c, '/entmoot/membership/1', {
+    version: 1, capability, have_checkpoint: r?.canonical, have_sequence: Number.MAX_SAFE_INTEGER, after_timestamp: after
+  })
   // Whether we are a member is the node's own Go roster projection (joins, rekeys, removals,
   // bans): it serves membership to a member's key without a capability, and to no one else.
-  // Asked without the roster: a sequence past any checkpoint the node has and a cursor past every
-  // record, so the answer is only the canonical head (and the refusal, for a non-member). The roster
-  // grows with every member ever (an open group, a fresh key per visit) and this runs on every connect.
-  const asMember = (c) => rpcOn(c, '/entmoot/membership/1', {
-    version: 1, have_sequence: Number.MAX_SAFE_INTEGER, after_timestamp: Number.MAX_SAFE_INTEGER
-  }).catch((e) => { if (/unauthorized|not_member/.test(e.res?.error)) return null; throw e })
+  const asMember = (c) => standing(c).catch((e) => { if (/unauthorized|not_member/.test(e.res?.error)) return null; throw e })
+  // The node keeps every record it does not refuse and projects them in timestamp order, so a join lands
+  // after every record it holds (as the node's own writer does: membership/group.go), or it could sort before a
+  // removal, a revocation or another join on the same invite. Records dated before now are below it already:
+  // only those dated after now (clocks ahead of ours) are asked for, the whole roster only when they overflow
+  // a page. It must also land after the canonical checkpoint, which needs the roster.
+  const joinTime = async (c, all) => {
+    const since = Date.now()
+    const ahead = !all && await standing(c, invite, since)
+    const held = ahead?.complete ? ahead : await roster(c, invite)
+    const cp = held.checkpoints?.find((x) => x.id === held.canonical)
+    return Math.max(Date.now(), (cp?.timestamp || 0) + 1, ...(held.records || []).map((x) => x.timestamp + 1))
+  }
   const pushJoin = async (c, timestamp) => {
     const record = await sign('membership-record/v3', {
       version: 3, group_id: groupId, kind: 'join', actor: me, subject: me, invite, invite_nonce: Array(32).fill(0), timestamp
@@ -296,16 +314,14 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
       if (!m) {
         if (!first) throw Object.assign(Error('no longer a member of this group'), { fatal: true })
         if (!invite) throw Error('not a member of this group and no invite given')
-        // The node refuses a record its canonical checkpoint covers (dated at or before it). Checkpoints
-        // are dated by the node's clock, so now is after them unless ours runs behind; only then is the
-        // roster read, to land after the checkpoint and every record, as the node's own writer does.
+        // A refusal for the checkpoint covering it (our clock behind the node's) is told apart only in prose,
+        // and nodes before v1.5.95 do not tell it at all: so after any refusal, try once more dated after the
+        // checkpoint and every record. The first refusal is the one reported if the roster cannot be read.
         try {
-          await pushJoin(c, Date.now())
+          await pushJoin(c, await joinTime(c))
         } catch (e) {
-          if (!/predates the current checkpoint/.test(e.res?.reason)) throw e
-          const held = await roster(c, invite)
-          const cp = held.checkpoints.find((x) => x.id === held.canonical)
-          await pushJoin(c, Math.max(Date.now(), cp?.timestamp || 0, ...held.records.map((x) => x.timestamp)) + 1)
+          if (!e.res) throw e
+          await pushJoin(c, await joinTime(c, true).catch(() => { throw e }))
         }
         m = await asMember(c)
         if (!m) throw Error('join record not applied by the node')
