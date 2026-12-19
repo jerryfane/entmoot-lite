@@ -345,6 +345,7 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
       if (ctl.signal.aborted) throw ctl.signal.reason
       ctl.signal.removeEventListener('abort', abort)
       conn = c; out = o; r = m
+      watchOut(c, o)
       c.at = c.topicAt = Date.now()
       watchGossip(c) // a gossip stream that already came and went during the attempt is watched from now on
       established = true
@@ -362,6 +363,28 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
   }
 
   // ---- losing the node and finding it again ------------------------------------------------------
+  /**
+   * Our gossip stream to the node (`out`) carries our SUBSCRIBE and publishes, and the node never writes on it.
+   * When it ends (the node reset it), go-libp2p-pubsub drops our subscription with it, and what we write next
+   * goes nowhere, while the connection and the node's own stream to us stay up. So open a new one and
+   * subscribe on it; one that ends again within SHORT_MS means the node keeps refusing it: connect again.
+   */
+  const watchOut = (c, o) => {
+    const at = Date.now()
+    o.failed.then(async () => {
+      if (c !== conn || closing || out !== o) return
+      out = null // publish reports offline until the new stream is up
+      onerror(Object.assign(Error('the node ended our gossip stream; opening a new one'), { code: 'subscription_lost' }))
+      if (Date.now() - at < SHORT_MS && c.outAt) return dropped(c)
+      try {
+        const o2 = await c.stream(MESHSUB)
+        if (c !== conn || closing) return o2.close()
+        out = o2; c.outAt = Date.now()
+        watchOut(c, o2)
+        if (!feedMode) subscribe()
+      } catch { dropped(c) }
+    })
+  }
   /**
    * The node writes gossip to us on one stream it opens. When that stream dies it opens another, but
    * go-libp2p-pubsub drops a peer for good, while its connection stays up, once opening that stream fails

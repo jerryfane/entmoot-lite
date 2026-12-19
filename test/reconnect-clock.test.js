@@ -7,7 +7,7 @@ import { clock } from '../src/clock.js'
 import { GROUP, until, msg, member } from './member-node.js'
 import { pubsubTopic } from '../src/entmoot.js'
 import { pb, unpb } from '../src/pb.js'
-import { lp } from '../src/util.js'
+import { dec, enc, lp } from '../src/util.js'
 
 const real = { ...clock }
 test.afterEach(() => Object.assign(clock, real))
@@ -170,6 +170,69 @@ test('resubscribe: messages on our topic keep it from repeating', async () => {
   await until(() => node.subscribed.length === 1)
   for (let i = 0; i < 12; i++) { await node.live(await msg('m' + i)); await tick(40) }
   assert.equal(node.subscribed.length, 1)
+  g.close()
+})
+
+test('resubscribe: messages on another topic do not count as ours', async () => {
+  const { me, node } = member()
+  clock.pingMs = 20; clock.resubscribeMs = 150
+  node.raw['/ipfs/ping/1.0.0'] = async (s) => s.write((await s.read(32)).slice())
+  const g = await join({ addr: node.addr, groupId: GROUP, key: me.seed })
+  await until(() => node.subscribed.length === 1)
+  const st = await node.pc.openToClient('/meshsub/1.1.0')
+  const data = enc(JSON.stringify(await msg('elsewhere')))
+  for (let i = 0; i < 12 && node.subscribed.length === 1; i++) { st.write(lp(pb([[2, pb([[2, data], [4, 'another-group']])]]))); await tick(40) }
+  assert.ok(node.subscribed.length > 1)
+  g.close()
+})
+
+/**
+ * The node's side of our gossip streams: node.outs holds each one we opened with the connection it came on;
+ * each RPC we send on one is recorded in node.rpcs as [stream index, rpc].
+ */
+const recordOuts = (node) => {
+  node.outs = []; node.rpcs = []
+  node.raw['/meshsub/1.1.0'] = async (s) => {
+    const i = node.outs.push({ s, pc: node.pc }) - 1
+    for (;;) { const r = unpb(await s.lp()); node.rpcs.push([i, r]); if (r[1]) node.subscribed.push(node.pc) }
+  }
+}
+
+// go-libp2p-pubsub drops a peer's subscriptions when the stream it reads from that peer ends, connection still up
+test('out stream lost: the node ends our gossip stream: a new one carries SUBSCRIBE and publishes, same connection', async () => {
+  const { me, node } = member()
+  recordOuts(node)
+  const errors = []
+  let reconnects = 0
+  const g = await join({ addr: node.addr, groupId: GROUP, key: me.seed, onerror: (e) => errors.push(e), onreconnect: () => reconnects++ })
+  await until(() => node.subscribed.length === 1)
+  const pc = node.pc
+  node.outs[0].s.close()
+  await until(() => node.subscribed.length === 2)
+  assert.equal(node.outs.length, 2)
+  assert.equal(node.outs[1].pc, pc, 'the same connection')
+  assert.equal(reconnects, 0)
+  assert.deepEqual(errors.map((e) => e.code), ['subscription_lost'])
+  const id = await g.publish('t/a', 'after')
+  await until(() => node.rpcs.some(([i, r]) => i === 1 && r[2]))
+  const sent = unpb(node.rpcs.find(([i, r]) => i === 1 && r[2])[1][2][0])
+  assert.equal(JSON.parse(dec(sent[2][0])).id, id)
+  g.close()
+})
+
+test('out stream lost: a new gossip stream that ends again soon makes the client connect again', async () => {
+  const { me, node } = member()
+  recordOuts(node)
+  instantBackoff()
+  let reconnects = 0
+  const g = await join({ addr: node.addr, groupId: GROUP, key: me.seed, onreconnect: () => reconnects++ })
+  await until(() => node.subscribed.length === 1)
+  const first = node.pc
+  node.outs[0].s.close()
+  await until(() => node.outs.length === 2)
+  node.outs[1].s.close()
+  await until(() => reconnects === 1)
+  assert.notEqual(node.pc, first)
   g.close()
 })
 

@@ -49,6 +49,8 @@ export class Stream {
       dc.onerror = dc.onclose = () => { if (this.eof) this.wake(); else this.fail(Error('channel closed')) }
     })
     this.opened.catch(() => {}) // awaited by whoever needs it; a channel nobody waits on may just close
+    /** resolves with the error once the stream has failed: reset, closed without FIN, or its connection ended */
+    this.failed = new Promise((resolve) => { this.onfail = resolve })
     dc.onmessage = (e) => {
       if (dc.readyState === 'closed') return
       // libp2p sends only binary frames; binaryType does not cover text messages, and
@@ -71,7 +73,7 @@ export class Stream {
     }
   }
 
-  fail (e) { this.err ||= e; this.refuse(e); this.close(); this.wake() }
+  fail (e) { this.err ||= e; this.refuse(e); this.onfail(this.err); this.close(); this.wake() }
   frame (fields) { if (this.dc.readyState === 'open') this.dc.send(lp(pb(fields))) }
   write (b) { for (let i = 0; i < b.length; i += MAX) this.frame([[2, b.subarray(i, i + MAX)]]) }
   /** close our write half (FIN); the data channel closes once the remote acknowledges. */

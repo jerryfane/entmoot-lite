@@ -54,6 +54,11 @@ g.close()
     the group is active, so after 30 s with neither on the connection (checked at each ping) the client sends
     SUBSCRIBE again. The node ignores a repeated SUBSCRIBE; an idle group costs one small RPC per 30 s. No GRAFT
     with it: a GRAFT inside the backoff of a PRUNE renews that backoff. Not in feed mode.
+  - **Lost gossip stream to the node:** our SUBSCRIBE and publishes go on one stream we open to the node, and
+    go-libp2p-pubsub drops our subscription when that stream ends, with the connection still up; what we write
+    after that goes nowhere. So when the node ends it, `onerror` gets `code: 'subscription_lost'` and the client
+    opens a new one and subscribes on it (publish rejects with `offline` until it is up). One that ends again
+    within 30 s of opening means the node keeps refusing it: the client connects again.
   - **Attempt deadline:** each attempt (dial, membership, subscription) gets 30 s, and the dial's own timeout is
     clamped under it. An attempt that runs out is aborted: its RTCPeerConnection is closed, during the dial too,
     before the next attempt dials. So a node that accepts the connection but never answers can't stall it.
@@ -326,8 +331,10 @@ ENTMOOTD=/path/to/entmootd E2E_DIR=/tmp/el-e2e E2E_PUBLIC_IP=<your public IPv4> 
     the connection; the wait counts from the last stream ending; a stream that came and went while connecting is
     watched from the moment the connection is up; a node that never opened one is not watched.
   - **Lost subscription:** nothing on our topic for the wait sends SUBSCRIBE (without GRAFT) again on the same
-    connection, once per wait; messages or IHAVEs on our topic keep it from repeating, IHAVEs on another topic do
+    connection, once per wait; messages or IHAVEs on our topic keep it from repeating, ones on another topic do
     not; feed mode never resubscribes.
+  - **Lost gossip stream to the node:** when the node ends our stream, a new one on the same connection carries
+    SUBSCRIBE and publishes (`subscription_lost`); one that ends again soon makes the client connect again.
   - **Timing and control:** the backoff (1, 2, 5, 10, then 30 s); offline `publish`/`history` rejecting with
     `offline`; `close()` during the backoff; a removed member giving up; a node that stops answering pings.
   - **Review fixes:** `close()` during an attempt that is still waiting for membership; an attempt that never gets
