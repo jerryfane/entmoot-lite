@@ -20,6 +20,16 @@ const instantBackoff = () => {
   return log
 }
 const tick = (ms = 50) => new Promise((resolve) => setTimeout(resolve, ms))
+/**
+ * Another session taking the key: drop connection pc as soon as it is set up (the client subscribed on it),
+ * while active() holds. Waiting for that, not a fixed delay, keeps slow hosts from dropping mid-attempt.
+ */
+const dropOnceUp = (node, pc, active = () => true) => {
+  const iv = setInterval(() => {
+    if (!active() || /closed|failed/.test(pc.connectionState)) return clearInterval(iv)
+    if (node.subscribed.includes(pc) && node.pc === pc) { clearInterval(iv); node.drop() }
+  }, 5)
+}
 
 test('reconnect: backoff is 1 2 5 10 s then every 30 s', async () => {
   const { me, node } = member()
@@ -212,7 +222,7 @@ test('review-2 P2: the fighting pattern backs off long and keeps retrying (conte
   let fight = true
   let dials = 0
   const Real = globalThis.RTCPeerConnection
-  globalThis.RTCPeerConnection = class extends Real { constructor (...a) { super(...a); dials++; setTimeout(() => fight && node.pc === this && node.drop(), 30) } }
+  globalThis.RTCPeerConnection = class extends Real { constructor (...a) { super(...a); dials++; dropOnceUp(node, this, () => fight) } }
   const errors = []
   let reconnects = 0
   let g
@@ -372,7 +382,7 @@ test('review-3 P3: close from the onerror handler on contended creates no new ba
     return () => {}
   }
   const Real = globalThis.RTCPeerConnection
-  globalThis.RTCPeerConnection = class extends Real { constructor (...a) { super(...a); setTimeout(() => node.pc === this && node.drop(), 30) } }
+  globalThis.RTCPeerConnection = class extends Real { constructor (...a) { super(...a); dropOnceUp(node, this) } }
   let g
   try {
     g = await join({ addr: node.addr, groupId: GROUP, key: me.seed, onerror: (e) => { if (e.code === 'contended') g.close() } })

@@ -201,6 +201,18 @@ test('a request waiting on a connection that drops fails instead of waiting fore
   g.close()
 })
 
+test('a stream still opening when its connection drops fails too', async () => {
+  const { me, node } = feedNode()
+  const g = await join({ addr: node.addr, groupId: GROUP, key: me.seed, onerror: () => {} })
+  // a channel that never opens: a closed RTCPeerConnection gives it no close event either
+  node.pc.createDataChannel = () => ({ readyState: 'connecting', send () {}, close () { this.readyState = 'closed' } })
+  const pending = g.recent(['t/a'])
+  await tick()
+  node.drop()
+  await assert.rejects(pending, /connection closed/)
+  g.close()
+})
+
 test('feed: a pattern added while offline gets no catch-up from before it was asked for', async () => {
   const { me, node } = feedNode()
   let reconnects = 0
