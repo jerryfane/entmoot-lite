@@ -111,7 +111,8 @@ await g.publish('world/r/4/move', '…')   // publishing is unchanged
   and says how many. The client then calls `ondropped(n)` and delivers, late (`msg.late === true`), the messages
   among the newest 256 matching ones that it never delivered and that are not older than the current patterns
   (the `join()` or last `g.feed()`, by message timestamp). Older ones are history: ask `g.recent()` for them. A
-  burst of notices runs one refill at a time, plus at most one more after it.
+  burst of notices runs one refill at a time, plus at most one more after it. A refill that gets no reply in 30 s
+  (its connection died under it) is given up, so the next notice fetches again.
 - **Reconnect:** the feed opens again on the new connection with the current patterns. The catch-up asks for the
   newest 256 matching messages (history mode `recent`) instead of listing the whole group history.
 - **`g.recent(patterns, n = 64)`** works in either mode. `n` is taken as 1 to 256. It returns at most the newest

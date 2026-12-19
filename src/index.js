@@ -189,12 +189,13 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
       for (;;) {
         const line = await st.line()
         // only an error frame or the stream's end stops the feed; one bad line is reported and skipped
+        let fr
+        try { fr = JSON.parse(dec(line)) } catch (e) { onerror(e); continue }
+        if (fr?.error) throw Error(FEED + ': ' + fr.error)
         try {
-          const fr = JSON.parse(dec(line))
-          if (fr?.error) throw Object.assign(Error(FEED + ': ' + fr.error), { fatal: true })
           if (fits(fr?.message, patterns)) await accept(fr.message)
           else if (fr?.dropped > 0) refill(fr.dropped)
-        } catch (e) { if (e.fatal) throw e; onerror(e) }
+        } catch (e) { onerror(e) }
       }
     } catch (e) {
       // the connection's end is reported (and the feed reopened) by the reconnect; g.feed([]) is no error
@@ -206,17 +207,21 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
   }
   /** deliver (late) the newest stored messages matching the patterns that we never got, from since on */
   const lateFromRecent = async (since) => {
-    since = Math.max(since, feedSince)
     for (const m of await recent(patterns, RECENT_MAX)) if (m.timestamp >= since) deliver({ ...m, late: true })
   }
-  /** the node dropped n feed messages: refill, one fetch at a time (a burst of notices makes one more) */
+  /**
+   * the node dropped n feed messages: deliver the ones sent since the current patterns took effect, one
+   * fetch at a time (a burst of notices makes one more). A fetch whose connection died under it may never
+   * settle, so it is given up after clock.refillMs and the next notice fetches again.
+   */
   const refill = async (n) => {
     if (ondropped) try { ondropped(n) } catch (e) { onerror(e) }
     if (refilling) { refillAgain = true; return }
     refilling = true
     do {
       refillAgain = false
-      try { await lateFromRecent(feedSince) } catch (e) { onerror(e) }
+      const deadline = wait(clock.refillMs, 'deadline')
+      try { await Promise.race([lateFromRecent(feedSince), deadline]) } catch (e) { onerror(e) } finally { deadline.cancel() }
     } while (refillAgain && !closing)
     refilling = false
   }

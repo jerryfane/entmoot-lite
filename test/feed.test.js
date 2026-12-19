@@ -4,6 +4,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { join } from '../src/index.js'
 import { validPattern } from '../src/entmoot.js'
+import { clock } from '../src/clock.js'
 import { unpb } from '../src/pb.js'
 import { b64, dec, enc } from '../src/util.js'
 import { GROUP, msg, until, member } from './member-node.js'
@@ -137,6 +138,29 @@ test('feed: a burst of drop notices makes one refill and at most one more', asyn
   g.close()
 })
 
+test('feed: a refill whose reply never comes is given up, and the next drop notice fetches again', async () => {
+  const { me, node } = feedNode()
+  const history = node.handlers['/entmoot/history/2']
+  let hang = true
+  node.handlers['/entmoot/history/2'] = (req) => req.mode === 'recent' && hang ? (hang = false, node.recents.push(req), new Promise(() => {})) : history(req)
+  const was = clock.refillMs
+  clock.refillMs = 200
+  try {
+    const g = await join({ addr: node.addr, groupId: GROUP, key: me.seed, feed: ['t/a'] })
+    const got = []
+    g.on('t/a', (m) => got.push(m))
+    await until(() => node.feeds[0]?.requests.length === 1)
+    node.messages.push(await msg('lost'))
+    node.feeds[0].send({ dropped: 1 })
+    await until(() => node.recents.length === 1)
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    node.feeds[0].send({ dropped: 1 })
+    await until(() => got.length === 1)
+    assert.equal(node.recents.length, 2)
+    g.close()
+  } finally { clock.refillMs = was }
+})
+
 test('feed: a malformed line is reported and skipped; messages outside the patterns are dropped', async () => {
   const { me, node } = feedNode()
   const errors = []
@@ -177,6 +201,8 @@ test('feed: after a reconnect the feed reopens with the current patterns and the
   const firstPc = node.pc
   node.drop()
   node.messages.push(await msg('stored while we were away'))
+  await tick()
+  g.feed(['t/a']) // the same patterns again, while offline: the catch-up keeps its own floor
   await until(() => reconnects === 1, 5000) // the first attempt waits 1 s
   assert.notEqual(node.pc, firstPc)
   await until(() => node.feeds[1]?.requests.length === 1)
