@@ -1,0 +1,185 @@
+// Feed mode (join({ feed })): the client takes live messages from /entmoot/feed/1 instead of the group's
+// gossip, refills gaps from history mode "recent", and keeps both across reconnects.
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { join } from '../src/index.js'
+import { validPattern } from '../src/entmoot.js'
+import { unpb } from '../src/pb.js'
+import { b64, dec, enc } from '../src/util.js'
+import { GROUP, msg, until, member } from './member-node.js'
+
+const FEED = '/entmoot/feed/1'
+const tick = () => new Promise((resolve) => setTimeout(resolve, 50))
+
+/**
+ * member() plus a feed: node.feeds (one per stream: its connection, the requests read, send(frame),
+ * write(bytes)), node.recents (recent requests, answered with the newest matching node.messages),
+ * node.lists (list requests) and node.published (messages gossiped by the client).
+ */
+function feedNode () {
+  const { me, node } = member()
+  node.feeds = []; node.recents = []; node.lists = 0; node.published = []
+  node.raw[FEED] = async (s) => {
+    const f = { pc: node.pc, requests: [], write: (b) => s.write(b), send: (x) => s.write(enc(JSON.stringify(x) + '\n')), closed: false }
+    node.feeds.push(f)
+    try {
+      for (;;) { f.requests.push(JSON.parse(dec(await s.line()))); f.send({ version: 1, ok: true }) }
+    } catch { f.closed = true }
+  }
+  const history = node.handlers['/entmoot/history/2']
+  node.handlers['/entmoot/history/2'] = (req) => {
+    if (req.mode === 'list') node.lists++
+    if (req.mode !== 'recent') return history(req)
+    node.recents.push(req)
+    const hit = node.messages.filter((m) => m.topics.some((t) => req.topics.some((p) => p === t || p.endsWith('#'))))
+    return { version: 2, request_id: req.request_id, messages: hit.slice(-req.limit) }
+  }
+  node.raw['/meshsub/1.1.0'] = async (s) => {
+    const pc = node.pc
+    for (;;) {
+      const r = unpb(await s.lp())
+      if (r[1]) node.subscribed.push(pc)
+      for (const raw of r[2] || []) node.published.push(JSON.parse(dec(unpb(raw)[2][0])))
+    }
+  }
+  return { me, node }
+}
+
+test('feed: live messages come from the feed, not a subscription; publishing still gossips', async () => {
+  const { me, node } = feedNode()
+  const errors = []
+  const g = await join({ addr: node.addr, groupId: GROUP, key: me.seed, feed: ['t/a'], onerror: (e) => errors.push(e) })
+  const got = []
+  g.on('t/#', (m) => got.push(m))
+  await until(() => node.feeds[0]?.requests.length === 1)
+  assert.deepEqual(node.feeds[0].requests[0], { version: 1, group_id: GROUP, topics: ['t/a'] })
+
+  const good = await msg('on the feed')
+  const forged = { ...(await msg('forged')), content: b64(enc('changed')) }
+  const elsewhere = { ...(await msg('other group')), group_id: b64(new Uint8Array(32).fill(99)) }
+  for (const m of [forged, elsewhere, good]) node.feeds[0].send({ message: m })
+  // a message line that arrives in two pieces is still one message
+  const split = enc(JSON.stringify({ message: await msg('in two pieces') }) + '\n')
+  node.feeds[0].write(split.subarray(0, 100)); await tick(); node.feeds[0].write(split.subarray(100))
+  await until(() => got.length === 2)
+  assert.deepEqual(got.map((m) => m.text), ['on the feed 1', 'in two pieces 4'])
+
+  const id = await g.publish('t/a', 'hello')
+  await until(() => node.published.length === 1)
+  assert.equal(node.published[0].id, id)
+  await tick()
+  assert.equal(node.subscribed.length, 0, 'no SUBSCRIBE in feed mode')
+  assert.deepEqual(errors, [])
+  g.close()
+})
+
+test('feed: g.feed() replaces the patterns on the open stream; [] stops it; feed: true waits for patterns', async () => {
+  const { me, node } = feedNode()
+  const errors = []
+  const g = await join({ addr: node.addr, groupId: GROUP, key: me.seed, feed: true, onerror: (e) => errors.push(e) })
+  await tick()
+  assert.equal(node.feeds.length, 0, 'no patterns, no feed')
+
+  g.feed(['t/a', 'world/+/chat'])
+  await until(() => node.feeds[0]?.requests.length === 1)
+  g.feed(['t/#'])
+  await until(() => node.feeds[0].requests.length === 2)
+  assert.equal(node.feeds.length, 1, 'same stream')
+  assert.deepEqual(node.feeds[0].requests.map((r) => r.topics), [['t/a', 'world/+/chat'], ['t/#']])
+
+  g.feed([])
+  await until(() => node.feeds[0].closed)
+  g.feed(['t/b'])
+  await until(() => node.feeds[1]?.requests.length === 1)
+  assert.deepEqual(node.feeds[1].requests[0].topics, ['t/b'])
+  assert.deepEqual(errors, [], 'stopping the feed is not an error')
+
+  assert.throws(() => g.feed(['t/#/x']), /patterns/)
+  assert.throws(() => g.feed(Array(65).fill('t')), /patterns/)
+  g.close()
+  const plain = await join({ addr: node.addr, groupId: GROUP, key: me.seed })
+  assert.throws(() => plain.feed(['t/a']), /needs join/)
+  plain.close()
+})
+
+test('feed: a drop notice is reported and refilled from recent, without repeating delivered messages', async () => {
+  const { me, node } = feedNode()
+  const drops = []
+  const g = await join({ addr: node.addr, groupId: GROUP, key: me.seed, feed: ['t/a'], ondropped: (n) => drops.push(n) })
+  const got = []
+  g.on('t/a', (m) => got.push(m))
+  await until(() => node.feeds[0]?.requests.length === 1)
+  const seen = await msg('seen live'); const lost = await msg('lost in the queue')
+  node.messages.push(seen, lost)
+  node.feeds[0].send({ message: seen })
+  await until(() => got.length === 1)
+  node.feeds[0].send({ dropped: 3 })
+  await until(() => got.length === 2)
+  assert.deepEqual(drops, [3])
+  assert.deepEqual(node.recents.map((r) => [r.topics, r.limit]), [[['t/a'], 256]])
+  assert.deepEqual(got.map((m) => [m.text.replace(/ \d+$/, ''), !!m.late]), [['seen live', false], ['lost in the queue', true]])
+  g.close()
+})
+
+test('feed: an error frame is reported', async () => {
+  const { me, node } = feedNode()
+  node.raw[FEED] = async (s) => { await s.line(); s.write(enc('{"version":1,"error":"too_many_feeds"}\n')) }
+  const errors = []
+  const g = await join({ addr: node.addr, groupId: GROUP, key: me.seed, feed: ['t/a'], onerror: (e) => errors.push(e) })
+  await until(() => errors.length === 1)
+  assert.match(errors[0].message, /too_many_feeds/)
+  g.close()
+})
+
+test('feed: after a reconnect the feed reopens with the current patterns and the gap comes from recent', async () => {
+  const { me, node } = feedNode()
+  let reconnects = 0
+  const g = await join({ addr: node.addr, groupId: GROUP, key: me.seed, feed: ['t/x'], onreconnect: () => reconnects++ })
+  const got = []
+  g.on('t/#', (m) => got.push(m))
+  g.feed(['t/a'])
+  await until(() => node.feeds[0]?.requests.length === 2)
+  const firstPc = node.pc
+  node.drop()
+  node.messages.push(await msg('stored while we were away'))
+  await until(() => reconnects === 1, 5000) // the first attempt waits 1 s
+  assert.notEqual(node.pc, firstPc)
+  await until(() => node.feeds[1]?.requests.length === 1)
+  assert.equal(node.feeds[1].pc, node.pc)
+  assert.deepEqual(node.feeds[1].requests[0].topics, ['t/a'])
+  assert.equal(node.lists, 0, 'no full id list in feed mode')
+  assert.deepEqual(node.recents.at(-1).topics, ['t/a'])
+  assert.deepEqual(got.map((m) => [m.text.replace(/ \d+$/, ''), m.late]), [['stored while we were away', true]])
+  assert.equal(node.subscribed.length, 0)
+  g.close()
+})
+
+test('recent: verified messages of this group that match, oldest first', async () => {
+  const { me, node } = feedNode()
+  const g = await join({ addr: node.addr, groupId: GROUP, key: me.seed })
+  const a = await msg('a'); const b = await msg('b')
+  const forged = { ...(await msg('forged')), content: b64(enc('changed')) }
+  node.messages.push(a, forged, b)
+  node.handlers['/entmoot/history/2'] = (req) => ({ version: 2, request_id: req.request_id, messages: [b, forged, a, { ...a, id: 'x', group_id: 'other' }] })
+  const got = await g.recent(['t/+'], 1000)
+  assert.deepEqual(got.map((m) => m.text.replace(/ \d+$/, '')), ['a', 'b'])
+  assert.deepEqual(await g.recent(['t/b'], 5), [], 'messages not matching the patterns are dropped')
+  assert.deepEqual(await g.recent([]), [])
+  await assert.rejects(g.recent(['t/#x']), /patterns/)
+  g.close()
+})
+
+test('recent: the request carries the patterns and a limit of at most 256', async () => {
+  const { me, node } = feedNode()
+  const g = await join({ addr: node.addr, groupId: GROUP, key: me.seed })
+  await g.recent(['t/a', 'u/#'], 1000)
+  await g.recent(['t/a'])
+  assert.deepEqual(node.recents.map((r) => [r.version, r.mode, r.group_id, r.topics, r.limit]),
+    [[2, 'recent', GROUP, ['t/a', 'u/#'], 256], [2, 'recent', GROUP, ['t/a'], 64]])
+  g.close()
+})
+
+test('validPattern: wildcards only as whole segments, "#" only last', () => {
+  for (const p of ['t', 't/a', '+', '#', 't/+/c', 't/#', '+/+/#']) assert.ok(validPattern(p), p)
+  for (const p of ['', 't/', '/t', 't//a', 't/#/a', 't+', 'a#', 't a', '#/#', 'é']) assert.ok(!validPattern(p), p)
+})

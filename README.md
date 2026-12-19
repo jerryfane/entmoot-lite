@@ -87,6 +87,35 @@ a `blob:` URL.
 The key and the invite are passed in, and the client never stores them. One Ed25519 key serves as the libp2p
 identity, the Entmoot author key and the member id, the same as in `entmootd`.
 
+### Feed mode
+
+For a large group, join in **feed mode**: the node sends only the messages matching your topic patterns, so
+the browser receives and verifies only those.
+
+```js
+const g = await join({ addr, groupId, key, invite, feed: ['world/r/3/+'], ondropped: (n) => console.warn(n) })
+g.on('world/#', (msg) => draw(msg))       // on() still filters what reaches each handler
+g.feed(['world/r/3/+', 'world/r/4/+'])    // replace the patterns (the player moved); [] stops the feed
+const around = await g.recent(['world/r/4/+'], 64) // newest 64 matching stored messages, verified, oldest first
+await g.publish('world/r/4/move', '…')   // publishing is unchanged
+```
+
+- **`feed`:** an array of up to 64 topic patterns, or `true` to start without one and call `g.feed()` later.
+  Without the option the client subscribes to the whole group, as before, and `g.feed()` throws.
+- **Live messages:** they come over `/entmoot/feed/1` instead of a GossipSub subscription. The client still opens
+  the gossip stream, but only to publish on it. The node needs entmoot#320 (Entmoot v1.5.110 or later).
+- **`g.feed(patterns)`** sends the new patterns on the open feed stream. The node applies at most one change per
+  second; a later one waits.
+- **Falling behind:** a node keeps 256 messages queued per feed. If the page reads too slowly, it drops the oldest
+  and says how many. The client then calls `ondropped(n)` and delivers, late (`msg.late === true`), the messages
+  among the newest 256 matching ones that it never delivered.
+- **Reconnect:** the feed opens again on the new connection with the current patterns. The catch-up asks for the
+  newest 256 matching messages (history mode `recent`) instead of listing the whole group history.
+- **`g.recent(patterns, n = 64)`** works in either mode. `n` is capped at 256. It returns only messages of this
+  group whose signature verifies and whose topics match `patterns`.
+- **Errors:** a feed the node refuses (for example a 5th feed of one peer on a group) reaches `onerror`; live
+  delivery then stops until `g.feed()` is called again or the connection is made again.
+
 ## What it implements
 
 Only what Entmoot needs, in `src/`:
@@ -143,6 +172,9 @@ Only what Entmoot needs, in `src/`:
       snapshot restarts the walk, as in Go's keeper sync.
     - **`bodies`:** in batches of 64. A truncated reply (`has_more`) is continued with the ids not yet served.
     - **Filtering:** only bodies we asked for, belonging to this group, are kept.
+    - **`recent`** (feed mode, `g.recent()`): the newest messages matching up to 64 patterns, at most 256.
+  - `/entmoot/feed/1` (feed mode): one JSON request line with the patterns, another line to replace them; the
+    node answers with JSON lines: `ok`, `error`, `message` or `dropped`.
   - GossipSub on the group topic. We subscribe only once we are on the roster, because the node drops SUBSCRIBEs
     from non-members. The browser therefore receives live messages right after an invite join, with no reconnect
     (compare entmoot#247). Whenever the node announces its subscription to the group topic again (it re-added our
@@ -263,6 +295,14 @@ ENTMOOTD=/path/to/entmootd E2E_DIR=/tmp/el-e2e E2E_PUBLIC_IP=<your public IPv4> 
     a second page with the key on a (fake) `BroadcastChannel` stops the first for good, also while the first is in
     backoff, and an older session's announcement never stops the newer one; without `BroadcastChannel` the client
     keeps reconnecting; `close()` from the 'contended' callback leaves no new backoff.
+- **Feed mode** (`test/feed.test.js`), against a fake node with `/entmoot/feed/1`:
+  - live messages come from the feed: forged and other-group ones are dropped, a line split across frames is one
+    message, no SUBSCRIBE is sent, and publishing still gossips;
+  - `g.feed()` replaces the patterns on the same stream (also while it opens), `[]` stops it without an error;
+  - a `dropped` notice calls `ondropped` and refills late from `recent` without repeats; an error frame reaches
+    `onerror`;
+  - after a reconnect the feed reopens with the current patterns and the catch-up uses `recent`, not `list`;
+  - `g.recent()` keeps only verified, matching messages of this group, oldest first, and asks for at most 256.
 - **The built module** (`test/dist.test.js`): `dist/entmoot-lite.js` inlined as a classic script.
   - **Scope:** it adds no globals besides its API.
   - **Name clashes:** verification still passes after the page overwrites every one- and two-letter global name.

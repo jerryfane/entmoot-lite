@@ -22,6 +22,9 @@
 //   member  same key, no invite (now on the roster): same checks
 //   v2      Chromium with the WebRTC-NoSdpMangleUfrag field trial, so the dialer must use the
 //           "libp2p+webrtc+v2/" ufrag scheme instead of munging the SDP: same checks
+//   feed    a new key joins in feed mode (feed: ['world/+'], node needs entmoot#320): history mode
+//           "recent" returns stored messages, the node's live message comes over /entmoot/feed/1,
+//           and the page's message is stored
 //   reconnect  a member page whose connection drops comes back on its own, twice: once when the page
 //           closes its transport, once when entmootd is restarted (a message the node stores while
 //           the page is away is delivered once); after each, live in and out both work again
@@ -106,6 +109,7 @@ try {
   R.history = h.map((m) => ({ id: m.id, text: m.text, ts: m.timestamp }))
   if (cfg.golden) R.golden = { messages: h.map(({ text, ...m }) => m), roster: await g.roster() }
   step('history', { n: h.length })
+  if (cfg.feed) { R.recent = (await g.recent(['world/#'], 10)).map((m) => m.text); step('recent', { n: R.recent.length }) }
   R.published = await g.publish('world/chat', cfg.say)
   step('published', { id: R.published })
 } catch (e) { R.errors.push(String(e && e.stack || e)) }
@@ -122,11 +126,11 @@ await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
 const pw = await import(PW)
 const browsers = []
 const results = {}
-async function phase (name, who, { withInvite, args = [], golden, version = 1, engine = 'chromium' }) {
+async function phase (name, who, { withInvite, args = [], golden, version = 1, engine = 'chromium', feed }) {
   const browser = await pw[engine].launch({ args })
   browsers.push(browser)
   const say = `hello from entmoot-lite (${name}) ${randomBytes(4).toString('hex')}`
-  cfg = { addr: who.addr, groupId: GROUP, key: who.seed, invite: withInvite ? who.invite : undefined, say, golden }
+  cfg = { addr: who.addr, groupId: GROUP, key: who.seed, invite: withInvite ? who.invite : undefined, say, golden, feed }
   const p = await browser.newPage()
   const errs = []
   p.on('pageerror', (e) => errs.push('pageerror: ' + e.message))
@@ -137,6 +141,7 @@ async function phase (name, who, { withInvite, args = [], golden, version = 1, e
   await until(async () => (await R())?.done, 60000, name + ' browser steps')
   let r = await R()
   if (r.errors.length) fail(`${name}: ${r.errors.join('\n')}`)
+  if (feed && !r.recent?.length) fail(`${name}: recent returned no stored messages`)
   const sent = publish(`live from node (${name}) ${randomBytes(4).toString('hex')}`)
   const t = Date.now()
   await until(async () => (await R()).live.some((m) => m.id === sent.message_id), 20000, name + ' live message')
@@ -145,7 +150,7 @@ async function phase (name, who, { withInvite, args = [], golden, version = 1, e
   r = await R()
   await frame.evaluate(() => window.G.close())
   await browser.close()
-  results[name] = { browser: `${engine} ${browser.version()}`, origin: r.origin, steps: r.steps, history: r.history.length, lastHistory: r.history.slice(-3).map((m) => m.text), liveMs, live: r.live.map((m) => m.text), published: r.published, storedByNode: true, pageErrors: errs }
+  results[name] = { browser: `${engine} ${browser.version()}`, origin: r.origin, steps: r.steps, history: r.history.length, lastHistory: r.history.slice(-3).map((m) => m.text), recent: r.recent?.length, liveMs, live: r.live.map((m) => m.text), published: r.published, storedByNode: true, pageErrors: errs, notes: r.notes }
   log(name, JSON.stringify(results[name]))
   if (r.origin !== 'null') fail('frame origin is not opaque: ' + r.origin)
   if (r.steps[0].webrtcDirect !== 'v' + version) fail(`${name}: expected WebRTC-direct v${version}, got ${r.steps[0].webrtcDirect}`)
@@ -210,6 +215,7 @@ try {
   await phase('invite', a, { withInvite: true })
   await phase('member', a, { withInvite: false, golden: env.E2E_GOLDEN })
   await phase('v2', key(), { withInvite: true, version: 2, args: ['--force-fieldtrials=WebRTC-NoSdpMangleUfrag/Enabled/'] })
+  await phase('feed', key(), { withInvite: true, feed: ['world/+'] })
   await reconnect(a)
   log('E2E OK')
 } catch (e) {

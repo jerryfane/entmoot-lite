@@ -96,6 +96,18 @@ export class Stream {
     } catch (e) { this.fail(e); throw e }
   }
 
+  /** the bytes up to the next newline (dropped), at most max of them */
+  async line (max = 1 << 20) {
+    try {
+      let i
+      while ((i = this.buf.indexOf(10)) < 0) {
+        if (this.buf.length > max) throw Error('line too long')
+        await this.more()
+      }
+      const o = this.buf.subarray(0, i); this.buf = this.buf.subarray(i + 1); return o
+    } catch (e) { this.fail(e); throw e }
+  }
+
   /** everything up to the peer's FIN; a reset or a close without FIN rejects */
   async all () {
     while (!this.eof) await this.more()

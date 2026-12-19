@@ -1,10 +1,11 @@
 // entmoot-lite: join an Entmoot group from a browser over libp2p WebRTC-direct.
 //   const g = await join({ addr, groupId, key, invite })
 //   g.on('world/#', (msg) => ...); await g.publish('world/chat', 'hi'); await g.history('world/chat', 20); g.close()
+//   feed mode, for large groups: join({ ..., feed: ['world/+'] }); g.feed([...]); await g.recent(['world/#'], 64)
 import { edPublic, edSign, random, sha256 } from './crypto.js'
 import { dial, peerIdBytes } from './webrtc.js'
 import { pb, unpb } from './pb.js'
-import { sign, verify, memberId, pubsubTopic, match, validTopic } from './entmoot.js'
+import { sign, verify, memberId, pubsubTopic, match, validTopic, validPattern } from './entmoot.js'
 import { b58, b64, cat, dec, enc, hex, lp, unb64 } from './util.js'
 import { clock } from './clock.js'
 
@@ -12,6 +13,18 @@ export { verify, match }
 const MESHSUB = '/meshsub/1.1.0'
 const PUBSUB_SIG = enc('libp2p-pubsub:')
 const HISTORY = '/entmoot/history/2'
+/**
+ * Feed mode: instead of subscribing to the whole group's gossip, the client asks the node over FEED for
+ * the live messages matching its patterns (at most MAX_PATTERNS), and fills gaps with history mode
+ * "recent" (at most RECENT_MAX messages per request).
+ */
+const FEED = '/entmoot/feed/1'
+const MAX_PATTERNS = 64
+const RECENT_MAX = 256
+const checkPatterns = (p) => {
+  if (!Array.isArray(p) || p.length > MAX_PATTERNS || !p.every(validPattern)) throw Error('topic patterns: an array of at most 64 valid patterns')
+  return [...p]
+}
 /** waits before reconnect attempts 1, 2, 3, 4, then every 30 s */
 const RETRY_MS = [1000, 2000, 5000, 10000, 30000]
 /** after a reconnect, stored messages this long before the drop are checked for ones we missed */
@@ -55,14 +68,21 @@ const CONTENDED_RETRY_MS = [60000, 300000]
  *   on() handler, a failure inside the client); the connection keeps running. Default console.error.
  * @param {() => void} [o.onreconnect] called after the connection to the node dropped and was
  *   made again (and the messages missed in between were delivered)
+ * @param {true|string[]} [o.feed] feed mode: receive only the live messages matching these topic patterns
+ *   (or the ones later given to g.feed()), rather than the whole group's gossip
+ * @param {(n: number) => void} [o.ondropped] feed mode: the node dropped n queued messages because we read
+ *   too slowly; the client then fetches the newest matching messages and delivers the missing ones late
  */
-export async function join ({ addr, groupId, key, invite, timeout, onerror = (e) => console.error('entmoot-lite:', e), onreconnect }) {
+export async function join ({ addr, groupId, key, invite, timeout, onerror = (e) => console.error('entmoot-lite:', e), onreconnect, feed, ondropped }) {
   const seed = typeof key === 'string' ? unb64(key) : key
   const pub = await edPublic(seed)
   const me = { entmoot_pubkey: b64(pub), member_id: await memberId(pub), peer_id: b58(peerIdBytes(pub)) }
   const topic = await pubsubTopic(groupId)
   const subs = []; const seen = new Set(); let out
   const delivered = new Set() // Entmoot ids delivered to on() or published by us: each message once
+  const feedMode = !!feed
+  let patterns = Array.isArray(feed) ? checkPatterns(feed) : []
+  let feedNow = null // the current feed: { c: its connection, st: its stream once open }
   let seq = BigInt(Date.now()) * 1000000n
   let conn; let r; let closing = false; let joinedAt = 0
   let attemptCtl = null // aborts the connection attempt in progress (its dial and its connection)
@@ -106,14 +126,14 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
     delivered.add(m.id)
     for (const [p, fn] of subs) if (m.topics?.some((t) => match(p, t))) try { fn(m) } catch (e) { onerror(e) }
   }
+  const accept = async (m) => { if (m?.group_id === groupId && await verify(m)) deliver(decode(m)) }
   const emit = async (data) => {
     const mid = hex(await sha256(cat(enc('entmoot/pubsub-envelope/v2\0'), data)))
     if (seen.has(mid)) return
     seen.add(mid)
     let m
     try { m = JSON.parse(dec(data)) } catch { return }
-    if (m?.group_id !== groupId || !await verify(m)) return
-    deliver(decode(m))
+    await accept(m)
   }
   const onRpc = async (b) => {
     const r = unpb(b)
@@ -121,7 +141,7 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
     // when an older connection with our peer id (the same key on a page that went away) finally dies:
     // the node then drops the subscription we sent on this connection, so send it again. Changes to the
     // node's other topics (other groups) don't trigger it.
-    if (out && (r[1] || []).some((s) => { const u = unpb(s); return u[1]?.[0] && dec(u[2]?.[0] || []) === topic })) subscribe()
+    if (out && !feedMode && (r[1] || []).some((s) => { const u = unpb(s); return u[1]?.[0] && dec(u[2]?.[0] || []) === topic })) subscribe()
     for (const raw of r[2] || []) { const m = unpb(raw); if (dec(m[4]?.[0] || []) === topic && m[2]) await emit(m[2][0]) }
     // answer gossip (IHAVE) with IWANT for messages not seen yet
     const want = []
@@ -147,6 +167,50 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
     return r
   }
   const rpc = (proto, req) => rpcOn(conn, proto, req)
+
+  // ---- feed mode ---------------------------------------------------------------------------------
+  const feedLine = () => enc(JSON.stringify({ version: 1, group_id: groupId, topics: patterns }) + '\n')
+  /** follow `patterns` on connection c over FEED until the stream or the connection ends */
+  const openFeed = async (c) => {
+    if (!patterns.length || feedNow?.c === c) return
+    const f = feedNow = { c }
+    let st
+    try {
+      const sent = patterns
+      st = await c.stream(FEED, feedLine())
+      if (c !== conn || feedNow !== f) return
+      f.st = st
+      if (sent !== patterns) st.write(feedLine()) // g.feed() was called while the stream opened
+      for (;;) {
+        const fr = JSON.parse(dec(await st.line()))
+        if (fr.error) throw Error(FEED + ': ' + fr.error)
+        if (fr.message) await accept(fr.message)
+        else if (fr.dropped > 0) refill(fr.dropped)
+      }
+    } catch (e) {
+      // the connection's end is reported (and the feed reopened) by the reconnect; g.feed([]) is no error
+      if (feedNow === f && c === conn && !closing) onerror(e)
+    } finally {
+      st?.close()
+      if (feedNow === f) feedNow = null
+    }
+  }
+  /** the node dropped n feed messages: deliver (late) the newest matching ones we never got */
+  const refill = async (n) => {
+    if (ondropped) try { ondropped(n) } catch (e) { onerror(e) }
+    try { for (const m of await recent(patterns, RECENT_MAX)) deliver({ ...m, late: true }) } catch (e) { onerror(e) }
+  }
+  /** newest n verified stored messages matching any of the patterns, oldest first (history mode "recent") */
+  const recent = async (p, n = 64) => {
+    p = checkPatterns(p)
+    if (!p.length) return []
+    const res = await rpc(HISTORY, { version: 2, mode: 'recent', topics: p, limit: Math.min(n, RECENT_MAX) })
+    const got = []
+    for (const m of res.messages || []) {
+      if (m?.group_id === groupId && m.topics?.some((t) => p.some((q) => match(q, t))) && await verify(m)) got.push(decode(m))
+    }
+    return got.sort((a, b) => a.timestamp - b.timestamp)
+  }
   /** the whole /entmoot/membership/1 answer: checkpoint and record pages walked to completion */
   const roster = async (c, capability) => {
     const cps = new Map(); const recs = new Map(); let r = {}
@@ -194,7 +258,8 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
         m = await asMember(c)
         if (!m) throw Error('join record not applied by the node')
       }
-      // GossipSub: subscribe only now that we are on the roster (the node drops non-member SUBSCRIBEs)
+      // GossipSub: subscribe only now that we are on the roster (the node drops non-member SUBSCRIBEs).
+      // In feed mode the stream only carries our messages out: the feed brings the ones we want.
       const o = await c.stream(MESHSUB)
       if (ctl.signal.aborted) throw ctl.signal.reason
       ctl.signal.removeEventListener('abort', abort)
@@ -202,7 +267,7 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
       c.at = Date.now()
       established = true
       announce()
-      subscribe()
+      if (feedMode) openFeed(c); else subscribe()
       c.closed.then(() => dropped(c))
       keepalive(c)
       return c
@@ -272,6 +337,10 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
   }
   /** deliver (late) every stored message since `since` that was never delivered, oldest first */
   const catchUp = async (since) => {
+    if (feedMode) {
+      for (const m of await recent(patterns, RECENT_MAX)) if (m.timestamp >= since) deliver({ ...m, late: true })
+      return
+    }
     const ids = await listIds()
     const got = []
     const wanted = (m) => m.timestamp >= since && !delivered.has(m.id) && subs.some(([p]) => m.topics?.some((t) => match(p, t)))
@@ -372,6 +441,19 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
     async roster () { return (r = await roster(conn)) },
     /** call fn(msg) for every verified live message whose topics match pattern ("+", "#" wildcards) */
     on (pattern, fn) { subs.push([pattern, fn]); return g },
+    /**
+     * feed mode: receive the live messages matching these patterns from now on (replaces the earlier
+     * ones; [] stops the feed). Kept across reconnects.
+     */
+    feed (p) {
+      if (!feedMode) throw Error('feed() needs join({ feed })')
+      if (stopped) throw stopped
+      patterns = checkPatterns(p)
+      if (!patterns.length) { feedNow?.st?.close(); feedNow = null } else if (feedNow?.st) feedNow.st.write(feedLine()); else if (conn) openFeed(conn)
+      return g
+    },
+    /** newest n (at most 256) verified stored messages matching any of the patterns, oldest first */
+    recent,
     /** sign and gossip a message; resolves with its id. Rejects with code 'offline' while reconnecting. */
     async publish (t, content) {
       if (!validTopic(t)) throw Error('invalid topic: ' + JSON.stringify(t))
