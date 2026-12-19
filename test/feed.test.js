@@ -157,7 +157,7 @@ test('feed: after a reconnect the feed reopens with the current patterns and the
 test('recent: verified messages of this group that match, oldest first', async () => {
   const { me, node } = feedNode()
   const g = await join({ addr: node.addr, groupId: GROUP, key: me.seed })
-  const a = await msg('a'); const b = await msg('b')
+  const a = await msg('a'); await tick(); const b = await msg('b') // distinct timestamps: the order is by time
   const forged = { ...(await msg('forged')), content: b64(enc('changed')) }
   node.messages.push(a, forged, b)
   node.handlers['/entmoot/history/2'] = (req) => ({ version: 2, request_id: req.request_id, messages: [b, forged, a, { ...a, id: 'x', group_id: 'other' }] })
