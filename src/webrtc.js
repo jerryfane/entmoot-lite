@@ -41,6 +41,7 @@ export class Stream {
     this.dc = dc; this.raw = this.buf = new Uint8Array(0); this.wake = () => {}
     dc.binaryType = 'arraybuffer'
     this.opened = new Promise((resolve, reject) => {
+      this.refuse = reject // fail() before the channel opened (its connection ended) rejects whoever awaits it
       if (dc.readyState === 'open') resolve()
       else if (dc.readyState !== 'connecting') reject(Error('channel closed'))
       dc.onopen = resolve
@@ -69,7 +70,7 @@ export class Stream {
     }
   }
 
-  fail (e) { this.err ||= e; this.close(); this.wake() }
+  fail (e) { this.err ||= e; this.refuse(e); this.close(); this.wake() }
   frame (fields) { if (this.dc.readyState === 'open') this.dc.send(lp(pb(fields))) }
   write (b) { for (let i = 0; i < b.length; i += MAX) this.frame([[2, b.subarray(i, i + MAX)]]) }
   /** close our write half (FIN); the data channel closes once the remote acknowledges. */

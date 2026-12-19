@@ -215,7 +215,7 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
    * deliver (late) the newest stored messages matching the patterns that we never got, from since on, and
    * none older than the pattern that asked for it (the earliest such pattern, if several match)
    */
-  const lateFromRecent = async (since) => {
+  const lateFromRecent = async (since = -Infinity) => {
     for (const m of await recent(patterns, RECENT_MAX)) {
       const asked = Math.min(...patterns.filter((q) => fits(m, [q])).map((q) => patternSince.get(q)))
       if (m.timestamp >= Math.max(since, asked)) deliver({ ...m, late: true })
@@ -228,7 +228,7 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
     refilling = true
     do {
       refillAgain = false
-      try { await lateFromRecent(-Infinity) } catch (e) { onerror(e) }
+      try { await lateFromRecent() } catch (e) { onerror(e) }
     } while (refillAgain && !closing)
     refilling = false
   }
