@@ -6,7 +6,7 @@ import { join } from '../src/index.js'
 import { clock } from '../src/clock.js'
 import { GROUP, until, msg, member } from './member-node.js'
 import { pubsubTopic } from '../src/entmoot.js'
-import { pb } from '../src/pb.js'
+import { pb, unpb } from '../src/pb.js'
 import { lp } from '../src/util.js'
 
 const real = { ...clock }
@@ -124,10 +124,13 @@ test('resubscribe: nothing on our topic for resubscribeMs sends SUBSCRIBE again 
   const { me, node } = member()
   clock.pingMs = 20; clock.resubscribeMs = 100
   node.raw['/ipfs/ping/1.0.0'] = async (s) => s.write((await s.read(32)).slice())
+  const grafts = []
+  node.raw['/meshsub/1.1.0'] = async (s) => { const pc = node.pc; for (;;) { const r = unpb(await s.lp()); if (r[1]) { node.subscribed.push(pc); grafts.push(!!r[3]) } } }
   const g = await join({ addr: node.addr, groupId: GROUP, key: me.seed })
   const pc = node.pc
   await until(() => node.subscribed.length >= 3)
   assert.ok(node.subscribed.every((x) => x === pc), 'no reconnect, the same connection')
+  assert.deepEqual(grafts.slice(0, 3), [true, false, false], 'GRAFT only with the first SUBSCRIBE: a repeat inside a PRUNE backoff would renew it')
   const n = node.subscribed.length
   await tick(200)
   assert.ok(node.subscribed.length - n < 5, `once per resubscribeMs, not at every ping (${node.subscribed.length - n} in 200 ms)`)
@@ -144,6 +147,18 @@ test('resubscribe: IHAVEs on our topic keep it from repeating', async () => {
   const topic = await pubsubTopic(GROUP)
   for (let i = 0; i < 12; i++) { st.write(lp(pb([[3, pb([[1, pb([[1, topic], [2, [new Uint8Array(32).fill(i)]]])]])]]))); await tick(40) }
   assert.equal(node.subscribed.length, 1)
+  g.close()
+})
+
+test('resubscribe: IHAVEs on another topic do not count as ours', async () => {
+  const { me, node } = member()
+  clock.pingMs = 20; clock.resubscribeMs = 150
+  node.raw['/ipfs/ping/1.0.0'] = async (s) => s.write((await s.read(32)).slice())
+  const g = await join({ addr: node.addr, groupId: GROUP, key: me.seed })
+  await until(() => node.subscribed.length === 1)
+  const st = await node.pc.openToClient('/meshsub/1.1.0')
+  for (let i = 0; i < 12 && node.subscribed.length === 1; i++) { st.write(lp(pb([[3, pb([[1, pb([[1, 'another-group'], [2, [new Uint8Array(32).fill(i)]]])]])]]))); await tick(40) }
+  assert.ok(node.subscribed.length > 1)
   g.close()
 })
 

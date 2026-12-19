@@ -11,13 +11,25 @@ import { GROUP, msg, until, member } from './member-node.js'
 
 const FEED = '/entmoot/feed/1'
 const tick = () => new Promise((resolve) => setTimeout(resolve, 50))
-const { gossipLostMs } = clock
+const { gossipLostMs, pingMs, resubscribeMs } = clock
 
 /**
  * member() plus a feed: node.feeds (one per stream: its connection, the requests read, send(frame),
  * write(bytes)), node.recents (recent requests, answered with the newest matching node.messages),
  * node.lists (list requests) and node.published (messages gossiped by the client).
  */
+test('feed: no resubscribe however long the topic stays silent', async () => {
+  const { me, node } = feedNode()
+  clock.pingMs = 20; clock.resubscribeMs = 50
+  node.raw['/ipfs/ping/1.0.0'] = async (s) => s.write((await s.read(32)).slice())
+  try {
+    const g = await join({ addr: node.addr, groupId: GROUP, key: me.seed, feed: true })
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    assert.equal(node.subscribed.length, 0)
+    g.close()
+  } finally { clock.pingMs = pingMs; clock.resubscribeMs = resubscribeMs }
+})
+
 test('feed: the node ending its gossip stream does not reconnect (live comes over the feed)', async () => {
   const { me, node } = feedNode()
   clock.gossipLostMs = 100
