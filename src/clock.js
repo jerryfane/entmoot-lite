@@ -7,7 +7,5 @@ export const clock = {
   /** ... and count it gone if no answer comes within this */
   pingWaitMs: 10000,
   /** one reconnect attempt (dial, membership, subscription) gets this long, then it is abandoned */
-  attemptMs: 30000,
-  /** a feed refill whose reply never comes (its connection died under it) is given up after this */
-  refillMs: 30000
+  attemptMs: 30000
 }

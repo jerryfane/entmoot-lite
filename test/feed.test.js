@@ -4,9 +4,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { join } from '../src/index.js'
 import { validPattern } from '../src/entmoot.js'
-import { clock } from '../src/clock.js'
 import { unpb } from '../src/pb.js'
-import { b64, dec, enc } from '../src/util.js'
+import { b64, cat, dec, enc } from '../src/util.js'
 import { GROUP, msg, until, member } from './member-node.js'
 
 const FEED = '/entmoot/feed/1'
@@ -138,27 +137,23 @@ test('feed: a burst of drop notices makes one refill and at most one more', asyn
   g.close()
 })
 
-test('feed: a refill whose reply never comes is given up, and the next drop notice fetches again', async () => {
+test('feed: a refill cut off by a dropped connection does not stop later refills', async () => {
   const { me, node } = feedNode()
   const history = node.handlers['/entmoot/history/2']
   let hang = true
   node.handlers['/entmoot/history/2'] = (req) => req.mode === 'recent' && hang ? (hang = false, node.recents.push(req), new Promise(() => {})) : history(req)
-  const was = clock.refillMs
-  clock.refillMs = 200
-  try {
-    const g = await join({ addr: node.addr, groupId: GROUP, key: me.seed, feed: ['t/a'] })
-    const got = []
-    g.on('t/a', (m) => got.push(m))
-    await until(() => node.feeds[0]?.requests.length === 1)
-    node.messages.push(await msg('lost'))
-    node.feeds[0].send({ dropped: 1 })
-    await until(() => node.recents.length === 1)
-    await new Promise((resolve) => setTimeout(resolve, 400))
-    node.feeds[0].send({ dropped: 1 })
-    await until(() => got.length === 1)
-    assert.equal(node.recents.length, 2)
-    g.close()
-  } finally { clock.refillMs = was }
+  let reconnects = 0
+  const g = await join({ addr: node.addr, groupId: GROUP, key: me.seed, feed: ['t/a'], onreconnect: () => reconnects++, onerror: () => {} })
+  await until(() => node.feeds[0]?.requests.length === 1)
+  node.feeds[0].send({ dropped: 1 })
+  await until(() => node.recents.length === 1)
+  node.drop()
+  await until(() => reconnects === 1, 5000)
+  await until(() => node.feeds[1]?.requests.length === 1)
+  const before = node.recents.length // the first refill and the catch-up
+  node.feeds[1].send({ dropped: 1 })
+  await until(() => node.recents.length === before + 1)
+  g.close()
 })
 
 test('feed: a malformed line is reported and skipped; messages outside the patterns are dropped', async () => {
@@ -180,13 +175,47 @@ test('feed: a malformed line is reported and skipped; messages outside the patte
   g.close()
 })
 
-test('feed: an error frame is reported', async () => {
+test('feed: an error frame is reported and ends the feed', async () => {
   const { me, node } = feedNode()
-  node.raw[FEED] = async (s) => { await s.line(); s.write(enc('{"version":1,"error":"too_many_feeds"}\n')) }
+  const after = enc(JSON.stringify({ message: await msg('after the error') }) + '\n')
+  node.raw[FEED] = async (s) => { await s.line(); s.write(cat(enc('{"version":1,"error":"too_many_feeds"}\n'), after)) }
   const errors = []
   const g = await join({ addr: node.addr, groupId: GROUP, key: me.seed, feed: ['t/a'], onerror: (e) => errors.push(e) })
+  const got = []
+  g.on('t/#', (m) => got.push(m))
   await until(() => errors.length === 1)
   assert.match(errors[0].message, /too_many_feeds/)
+  await tick()
+  assert.deepEqual(got, [], 'nothing read after the error')
+  g.close()
+})
+
+test('a request waiting on a connection that drops fails instead of waiting forever', async () => {
+  const { me, node } = feedNode()
+  const g = await join({ addr: node.addr, groupId: GROUP, key: me.seed, onerror: () => {} })
+  node.handlers['/entmoot/history/2'] = () => new Promise(() => {})
+  const pending = g.recent(['t/a'])
+  await tick()
+  node.drop()
+  await assert.rejects(pending, /connection closed/)
+  g.close()
+})
+
+test('feed: a pattern added while offline gets no catch-up from before it was asked for', async () => {
+  const { me, node } = feedNode()
+  let reconnects = 0
+  const g = await join({ addr: node.addr, groupId: GROUP, key: me.seed, feed: ['t/x'], onreconnect: () => reconnects++, onerror: () => {} })
+  const got = []
+  g.on('t/#', (m) => got.push(m))
+  await until(() => node.feeds[0]?.requests.length === 1)
+  node.drop()
+  node.messages.push(await msg('before t/a was asked for'))
+  await tick()
+  g.feed(['t/x', 't/a'])
+  await until(() => reconnects === 1, 5000)
+  await until(() => node.recents.length === 1)
+  await tick()
+  assert.deepEqual(got, [])
   g.close()
 })
 

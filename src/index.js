@@ -83,9 +83,15 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
   const subs = []; const seen = new Set(); let out
   const delivered = new Set() // Entmoot ids delivered to on() or published by us: each message once
   const feedMode = feed !== undefined && feed !== false
-  let patterns = feedMode && feed !== true ? checkPatterns(feed) : []
-  // when the current patterns took effect: older stored messages are history, not missed live ones
-  let feedSince = Date.now()
+  let patterns = []
+  // when each current pattern was first asked for: older stored messages are history, not missed live ones
+  let patternSince = new Map()
+  const setPatterns = (p) => {
+    const now = Date.now()
+    patternSince = new Map(p.map((q) => [q, patternSince.get(q) ?? now]))
+    patterns = p
+  }
+  if (feedMode && feed !== true) setPatterns(checkPatterns(feed))
   let refilling = false; let refillAgain = false
   let feedNow = null // the current feed: { c: its connection, st: its stream once open }
   let seq = BigInt(Date.now()) * 1000000n
@@ -205,23 +211,24 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
       if (feedNow === f) feedNow = null
     }
   }
-  /** deliver (late) the newest stored messages matching the patterns that we never got, from since on */
-  const lateFromRecent = async (since) => {
-    for (const m of await recent(patterns, RECENT_MAX)) if (m.timestamp >= since) deliver({ ...m, late: true })
-  }
   /**
-   * the node dropped n feed messages: deliver the ones sent since the current patterns took effect, one
-   * fetch at a time (a burst of notices makes one more). A fetch whose connection died under it may never
-   * settle, so it is given up after clock.refillMs and the next notice fetches again.
+   * deliver (late) the newest stored messages matching the patterns that we never got, from since on, and
+   * none older than the pattern that asked for it (the earliest such pattern, if several match)
    */
+  const lateFromRecent = async (since) => {
+    for (const m of await recent(patterns, RECENT_MAX)) {
+      const asked = Math.min(...patterns.filter((q) => fits(m, [q])).map((q) => patternSince.get(q)))
+      if (m.timestamp >= Math.max(since, asked)) deliver({ ...m, late: true })
+    }
+  }
+  /** the node dropped n feed messages: deliver the ones we missed, one fetch at a time (a burst makes one more) */
   const refill = async (n) => {
     if (ondropped) try { ondropped(n) } catch (e) { onerror(e) }
     if (refilling) { refillAgain = true; return }
     refilling = true
     do {
       refillAgain = false
-      const deadline = wait(clock.refillMs, 'deadline')
-      try { await Promise.race([lateFromRecent(feedSince), deadline]) } catch (e) { onerror(e) } finally { deadline.cancel() }
+      try { await lateFromRecent(-Infinity) } catch (e) { onerror(e) }
     } while (refillAgain && !closing)
     refilling = false
   }
@@ -469,8 +476,7 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
     feed (p) {
       if (!feedMode) throw Error('feed() needs join({ feed })')
       if (stopped) throw stopped
-      patterns = checkPatterns(p)
-      feedSince = Date.now()
+      setPatterns(checkPatterns(p))
       if (!patterns.length) { feedNow?.st?.close(); feedNow = null } else if (feedNow?.st) feedNow.st.write(feedLine()); else if (conn) openFeed(conn)
       return g
     },
