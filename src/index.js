@@ -266,7 +266,18 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
   }
   // Whether we are a member is the node's own Go roster projection (joins, rekeys, removals,
   // bans): it serves membership to a member's key without a capability, and to no one else.
-  const asMember = (c) => roster(c).catch((e) => { if (/unauthorized|not_member/.test(e.res?.error)) return null; throw e })
+  // Asked without the roster: a sequence past any checkpoint the node has and a cursor past every
+  // record, so the answer is only the canonical head (and the refusal, for a non-member). The roster
+  // grows with every member ever (an open group, a fresh key per visit) and this runs on every connect.
+  const asMember = (c) => rpcOn(c, '/entmoot/membership/1', {
+    version: 1, have_sequence: Number.MAX_SAFE_INTEGER, after_timestamp: Number.MAX_SAFE_INTEGER
+  }).catch((e) => { if (/unauthorized|not_member/.test(e.res?.error)) return null; throw e })
+  const pushJoin = async (c, timestamp) => {
+    const record = await sign('membership-record/v3', {
+      version: 3, group_id: groupId, kind: 'join', actor: me, subject: me, invite, invite_nonce: Array(32).fill(0), timestamp
+    }, seed)
+    await rpcOn(c, '/entmoot/membership-push/1', { version: 1, capability: invite, record })
+  }
 
   /**
    * dial, become (or confirm we are) a member, subscribe; the invite is used only by the first connection.
@@ -285,15 +296,17 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
       if (!m) {
         if (!first) throw Object.assign(Error('no longer a member of this group'), { fatal: true })
         if (!invite) throw Error('not a member of this group and no invite given')
-        // As the node's own record writer does (membership/group.go): land after the canonical
-        // checkpoint and every record it holds, or the record is refused as stale.
-        const held = await roster(c, invite)
-        const cp = held.checkpoints.find((x) => x.id === held.canonical)
-        const floor = Math.max(cp?.timestamp || 0, ...held.records.map((x) => x.timestamp))
-        const record = await sign('membership-record/v3', {
-          version: 3, group_id: groupId, kind: 'join', actor: me, subject: me, invite, invite_nonce: Array(32).fill(0), timestamp: Math.max(Date.now(), floor + 1)
-        }, seed)
-        await rpcOn(c, '/entmoot/membership-push/1', { version: 1, capability: invite, record })
+        // The node refuses a record its canonical checkpoint covers (dated at or before it). Checkpoints
+        // are dated by the node's clock, so now is after them unless ours runs behind; only then is the
+        // roster read, to land after the checkpoint and every record, as the node's own writer does.
+        try {
+          await pushJoin(c, Date.now())
+        } catch (e) {
+          if (!/predates the current checkpoint/.test(e.res?.reason)) throw e
+          const held = await roster(c, invite)
+          const cp = held.checkpoints.find((x) => x.id === held.canonical)
+          await pushJoin(c, Math.max(Date.now(), cp?.timestamp || 0, ...held.records.map((x) => x.timestamp)) + 1)
+        }
         m = await asMember(c)
         if (!m) throw Error('join record not applied by the node')
       }

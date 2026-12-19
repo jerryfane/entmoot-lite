@@ -32,7 +32,8 @@ function setup ({ members = [], cpMembers = members, records = [], perPage = 512
       version: 1,
       request_id: req.request_id,
       group_id: GROUP,
-      checkpoints: req.have_checkpoint === CP ? undefined : [{ id: CP, sequence: 0, timestamp: cpTimestamp, members: cpMembers.map((member_id) => ({ member_id })) }],
+      // Go's CheckpointsSince(have_sequence): our one checkpoint has sequence 0
+      checkpoints: req.have_checkpoint === CP || req.have_sequence > 0 ? undefined : [{ id: CP, sequence: 0, timestamp: cpTimestamp, members: cpMembers.map((member_id) => ({ member_id })) }],
       records: page,
       canonical: CP,
       canonical_sequence: 0,
@@ -43,8 +44,8 @@ function setup ({ members = [], cpMembers = members, records = [], perPage = 512
   }
   node.handlers['/entmoot/membership-push/1'] = (req) => {
     st.pushed.push(req.record)
-    const floor = Math.max(cpTimestamp, ...st.records.map((r) => r.timestamp))
-    if (req.record.timestamp <= floor) return { version: 1, request_id: req.request_id, error: 'malformed', reason: 'stale record' }
+    // Go refuses only a record the canonical checkpoint covers (membership.ErrStale)
+    if (req.record.timestamp <= cpTimestamp) return { version: 1, request_id: req.request_id, error: 'malformed', reason: 'roster reject: record predates the current checkpoint' }
     st.records.push(req.record)
     st.members.add(req.record.subject.member_id)
     return { version: 1, request_id: req.request_id, applied: true }
@@ -79,13 +80,38 @@ test('membership: a rekeyed-in member does not push a needless join', async () =
   g.close()
 })
 
-test('join record timestamp is floored above the checkpoint and newest record', async () => {
+test('join: refused as stale (our clock behind the checkpoint), it reads the roster and lands after it', async () => {
   const me = edKey()
   const ahead = Date.now() + 120000 // node clock / checkpoint ahead of the browser clock
   const node = setup({ cpTimestamp: ahead - 10, records: [record(1, ahead)] })
   const g = await join({ addr: node.addr, groupId: GROUP, key: me.seed, invite })
+  assert.equal(node.state.pushed.length, 2)
+  assert.ok(node.state.pushed[0].timestamp <= ahead - 10, 'first try dated now')
+  assert.equal(node.state.pushed[1].timestamp, ahead + 1, 'after the checkpoint and the newest record')
+  g.close()
+})
+
+test('join: a refusal that is not staleness is not retried', async () => {
+  const me = edKey()
+  const node = setup()
+  node.handlers['/entmoot/membership-push/1'] = (req) => { node.state.pushed.push(req.record); return { version: 1, request_id: req.request_id, error: 'malformed', reason: 'invite exhausted' } }
+  await assert.rejects(join({ addr: node.addr, groupId: GROUP, key: me.seed, invite }), /invite exhausted/)
   assert.equal(node.state.pushed.length, 1)
-  assert.equal(node.state.pushed[0].timestamp, ahead + 1)
+})
+
+test('join and connect read no roster: one small membership answer each, however big the group', async () => {
+  const me = edKey()
+  const many = Array.from({ length: 40 }, (_, i) => record(i + 1, 1000 + i))
+  const node = setup({ cpMembers: many.map((r) => r.subject.member_id), records: many, perPage: 4 })
+  const served = []
+  const answer = node.handlers['/entmoot/membership/1']
+  node.handlers['/entmoot/membership/1'] = (req) => { const res = answer(req); served.push(res); return res }
+  const g = await join({ addr: node.addr, groupId: GROUP, key: me.seed, invite })
+  assert.equal(node.state.pushed.length, 1, 'dated now: accepted at once')
+  assert.equal(served.length, 2, 'not a member yet, then a member')
+  assert.deepEqual(served.map((s) => [s.error, s.checkpoints?.length ?? 0, s.records?.length ?? 0]), [['unauthorized', 0, 0], [undefined, 0, 0]])
+  assert.equal(g.rosterHead, CP)
+  assert.equal((await g.roster()).records.length, 41, 'g.roster() still walks it all')
   g.close()
 })
 
