@@ -49,6 +49,10 @@ g.close()
     stream has ended and no new one comes within 20 s, `onerror` gets `code: 'gossip_lost'` and the client
     connects again. A node that has not opened its gossip stream yet is not treated as lost. Not in feed mode:
     live messages come over the feed there, and the node still takes publishes from a peer it dropped.
+  - **Lost subscription:** a node that lost or never took our SUBSCRIBE keeps the connection and its gossip
+    stream but sends nothing on our topic, and nothing reports it. A subscribed peer gets messages or IHAVEs while
+    the group is active, so after 30 s with neither (checked at each ping) the client sends SUBSCRIBE again. The
+    node ignores a repeat; an idle group costs one small RPC per 30 s. Not in feed mode.
   - **Attempt deadline:** each attempt (dial, membership, subscription) gets 30 s, and the dial's own timeout is
     clamped under it. An attempt that runs out is aborted: its RTCPeerConnection is closed, during the dial too,
     before the next attempt dials. So a node that accepts the connection but never answers can't stall it.
@@ -320,6 +324,8 @@ ENTMOOTD=/path/to/entmootd E2E_DIR=/tmp/el-e2e E2E_PUBLIC_IP=<your public IPv4> 
     (`gossip_lost`) and the connection made again, with live messages on the new one; one replaced in time keeps
     the connection; the wait counts from the last stream ending; a stream that came and went while connecting is
     watched from the moment the connection is up; a node that never opened one is not watched.
+  - **Lost subscription:** nothing on our topic for the wait sends SUBSCRIBE again on the same connection, once
+    per wait; messages or IHAVEs on our topic keep it from repeating.
   - **Timing and control:** the backoff (1, 2, 5, 10, then 30 s); offline `publish`/`history` rejecting with
     `offline`; `close()` during the backoff; a removed member giving up; a node that stops answering pings.
   - **Review fixes:** `close()` during an attempt that is still waiting for membership; an attempt that never gets

@@ -9,5 +9,7 @@ export const clock = {
   /** one reconnect attempt (dial, membership, subscription) gets this long, then it is abandoned */
   attemptMs: 30000,
   /** the node's gossip stream to us ended and no new one came for this long: the node dropped us; reconnect */
-  gossipLostMs: 20000
+  gossipLostMs: 20000,
+  /** nothing from the node on our topic for this long: send SUBSCRIBE again (checked at each ping) */
+  resubscribeMs: 30000
 }
