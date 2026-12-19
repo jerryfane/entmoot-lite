@@ -10,7 +10,7 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "size": "node scripts/build.mjs && node scripts/size.mjs",
-    "test": "node --test test/*.test.js",
+    "test": "node --test --test-force-exit test/*.test.js",
     "e2e": "node e2e/run.mjs"
   },
   "devDependencies": {

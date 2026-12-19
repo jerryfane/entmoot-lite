@@ -54,6 +54,8 @@ export async function verify (m) {
 
 /** Go topic.ValidTopic: printable ASCII, no empty segments, no wildcards. */
 export const validTopic = (t) => /^[!-~]+$/.test(t) && !/[+#]/.test(t) && !t.split('/').includes('')
+/** a topic pattern: segments as in a topic, or "+" for one, or a final "#" for any rest */
+export const validPattern = (p) => /^[!-~]+$/.test(p) && p.split('/').every((s, i, a) => s && (s === '+' || (s === '#' && i === a.length - 1) || !/[+#]/.test(s)))
 
 export const memberId = async (pub) => b64(await sha256(cat(enc('entmoot/member/v2\0'), pub)))
 export const pubsubTopic = async (groupId) => '/entmoot/group/2/' + b64url(await sha256(cat(enc('entmoot/topic/v2\0'), unb64(groupId))))
