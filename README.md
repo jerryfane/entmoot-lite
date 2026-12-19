@@ -101,20 +101,26 @@ await g.publish('world/r/4/move', '…')   // publishing is unchanged
 ```
 
 - **`feed`:** an array of up to 64 topic patterns, or `true` to start without one and call `g.feed()` later.
-  Without the option the client subscribes to the whole group, as before, and `g.feed()` throws.
+  Anything else (a single string, say) makes `join()` throw. Without the option the client subscribes to the
+  whole group, as before, and `g.feed()` throws.
 - **Live messages:** they come over `/entmoot/feed/1` instead of a GossipSub subscription. The client still opens
   the gossip stream, but only to publish on it. The node needs entmoot#320 (Entmoot v1.5.110 or later).
 - **`g.feed(patterns)`** sends the new patterns on the open feed stream. The node applies at most one change per
   second; a later one waits.
 - **Falling behind:** a node keeps 256 messages queued per feed. If the page reads too slowly, it drops the oldest
   and says how many. The client then calls `ondropped(n)` and delivers, late (`msg.late === true`), the messages
-  among the newest 256 matching ones that it never delivered.
+  among the newest 256 matching ones that it never delivered and that are not older than the current patterns
+  (the `join()` or last `g.feed()`, by message timestamp). Older ones are history: ask `g.recent()` for them. A
+  burst of notices runs one refill at a time, plus at most one more after it.
 - **Reconnect:** the feed opens again on the new connection with the current patterns. The catch-up asks for the
   newest 256 matching messages (history mode `recent`) instead of listing the whole group history.
-- **`g.recent(patterns, n = 64)`** works in either mode. `n` is capped at 256. It returns only messages of this
-  group whose signature verifies and whose topics match `patterns`.
+- **`g.recent(patterns, n = 64)`** works in either mode. `n` is taken as 1 to 256. It returns at most the newest
+  `n` messages of this group whose signature verifies and whose topics match `patterns`.
+- **Checks:** feed messages too must match the current patterns, besides the group and the signature; ones for
+  patterns just replaced are dropped.
 - **Errors:** a feed the node refuses (for example a 5th feed of one peer on a group) reaches `onerror`; live
-  delivery then stops until `g.feed()` is called again or the connection is made again.
+  delivery then stops until `g.feed()` is called again or the connection is made again. A malformed line is
+  reported to `onerror` and skipped; the feed goes on.
 
 ## What it implements
 
@@ -299,8 +305,9 @@ ENTMOOTD=/path/to/entmootd E2E_DIR=/tmp/el-e2e E2E_PUBLIC_IP=<your public IPv4> 
   - live messages come from the feed: forged and other-group ones are dropped, a line split across frames is one
     message, no SUBSCRIBE is sent, and publishing still gossips;
   - `g.feed()` replaces the patterns on the same stream (also while it opens), `[]` stops it without an error;
-  - a `dropped` notice calls `ondropped` and refills late from `recent` without repeats; an error frame reaches
-    `onerror`;
+  - a `dropped` notice calls `ondropped` and refills late from `recent` without repeats, nothing from before the
+    current patterns, and a burst of notices makes at most two fetches; an error frame reaches `onerror`, a
+    malformed line is reported and skipped, and a message outside the patterns is dropped;
   - after a reconnect the feed reopens with the current patterns and the catch-up uses `recent`, not `list`;
   - `g.recent()` keeps only verified, matching messages of this group, oldest first, and asks for at most 256.
 - **The built module** (`test/dist.test.js`): `dist/entmoot-lite.js` inlined as a classic script.
