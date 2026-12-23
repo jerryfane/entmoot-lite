@@ -12,7 +12,9 @@ const iceStr = () => [...random(32)].map((x) => ICE[x % 62]).join('')
 
 /**
  * Parse /ip4|ip6|dns4|dns6/<host>/udp/<port>/webrtc-direct/certhash/<multibase>/p2p/<peer>.
- * With dns the browser looks the name up itself (Chromium does; an unsupported browser fails to connect).
+ * With dns the browser looks the name up itself and picks the address: dns4/dns6 does not choose the family. Chromium
+ * prefers IPv6 and does not fall back, so give the name only the record type the node listens on, or let the node
+ * listen on both families at the same port. Otherwise the dial ends in 'dial timeout'. Firefox cannot dial names.
  */
 export function parseAddr (addr) {
   const m = addr.match(/^\/(?:ip|dns)([46])\/([\w.:-]+)\/udp\/(\d+)\/webrtc-direct\/certhash\/u([^/]+)(?:\/certhash\/[^/]+)*\/p2p\/(\w+)$/)
