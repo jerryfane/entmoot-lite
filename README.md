@@ -272,6 +272,10 @@ entmootd invite create -group GID -target-pubkey <browser key> -bootstrap /ip4/P
 
 The dial address is the invite's `allowed_multiaddrs` entry that contains `/webrtc-direct/certhash/`.
 
+A node can also be dialed by name: `/dns4/<name>/udp/…`. The browser resolves the name and picks the address, and
+Chromium prefers IPv6 without falling back. Give the name only an A record if the node listens on IPv4 only; otherwise
+the dial ends in `dial timeout`. Firefox cannot dial names, so also offer it the IP address.
+
 ## Tests
 
 ```sh
