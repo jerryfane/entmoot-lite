@@ -10,9 +10,12 @@ const MAX = LIMIT - 8 // payload per frame we send, minus pb + varint overhead
 const ICE = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
 const iceStr = () => [...random(32)].map((x) => ICE[x % 62]).join('')
 
-/** Parse /ip4|ip6/<ip>/udp/<port>/webrtc-direct/certhash/<multibase>/p2p/<peer>. */
+/**
+ * Parse /ip4|ip6|dns4|dns6/<host>/udp/<port>/webrtc-direct/certhash/<multibase>/p2p/<peer>.
+ * With dns the browser looks the name up itself (Chromium does; an unsupported browser fails to connect).
+ */
 export function parseAddr (addr) {
-  const m = addr.match(/^\/ip([46])\/([^/]+)\/udp\/(\d+)\/webrtc-direct\/certhash\/u([^/]+)(?:\/certhash\/[^/]+)*\/p2p\/(\w+)$/)
+  const m = addr.match(/^\/(?:ip|dns)([46])\/([\w.:-]+)\/udp\/(\d+)\/webrtc-direct\/certhash\/u([^/]+)(?:\/certhash\/[^/]+)*\/p2p\/(\w+)$/)
   if (!m) throw Error('unsupported multiaddr ' + addr)
   const hash = unb64(m[4])
   if (hash[0] !== 0x12 || hash[1] !== 32) throw Error('certhash must be sha2-256')
@@ -21,7 +24,7 @@ export function parseAddr (addr) {
 
 /** The answer a libp2p server would give, inferred from its multiaddr (go-libp2p serverSDP). */
 export const serverSdp = ({ ipv, ip, port, hash }, ufrag) => [
-  'v=0', `o=- 0 0 IN IP${ipv} ${ip}`, 's=-', 't=0 0', 'a=ice-lite',
+  'v=0', `o=- 0 0 IN IP${ipv} ${ip}`, 's=-', 't=0 0', 'a=ice-lite', // `ip` may be a name; browsers read only the candidate
   `m=application ${port} UDP/DTLS/SCTP webrtc-datachannel`, `c=IN IP${ipv} ${ip}`, 'a=mid:0', 'a=ice-options:ice2',
   `a=ice-ufrag:${ufrag}`, `a=ice-pwd:${ufrag}`,
   'a=fingerprint:sha-256 ' + hex(hash.subarray(2)).toUpperCase().match(/../g).join(':'),
