@@ -47,6 +47,9 @@ test('multiaddr parsing and inferred server SDP (go-libp2p serverSDP)', () => {
   assert.match(sdp, /a=fingerprint:sha-256 09:4B:67:2E:DA:E5:F9:13:6B:F3:2C:B3:12:14:70:F9:94:7B:DD:E7:40:DB:EB:D9:5A:2F:48:E7:5B:37:A7:72\r\n/)
   assert.match(sdp, /m=application 47210 UDP\/DTLS\/SCTP webrtc-datachannel/)
   assert.match(sdp, /a=candidate:1 1 UDP 1 37\.27\.59\.89 47210 typ host\r\na=end-of-candidates\r\n$/)
+  const named = parseAddr('/dns4/node1.example.org/udp/47210/webrtc-direct/certhash/uEiAJS2cu2uX5E2vzLLMSFHD5lHvd50Db69laL0jnWzencg/p2p/12D3KooWJ61gg9gh7XUi2CHUK8JpcCBto2F1edC2LcQRT4WUgWLC')
+  assert.deepEqual({ ...named, ip: a.ip }, a)
+  assert.match(serverSdp(named, 'x'), /a=candidate:1 1 UDP 1 node1\.example\.org 47210 typ host\r\na=end-of-candidates\r\n$/)
   assert.throws(() => parseAddr('/ip4/1.2.3.4/tcp/1/p2p/12D3KooWJ61gg9gh7XUi2CHUK8JpcCBto2F1edC2LcQRT4WUgWLC'))
 })
 
