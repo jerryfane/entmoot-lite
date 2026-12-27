@@ -174,11 +174,11 @@ export async function dial (addr, seed, pub, handlers, timeout = 20000, signal) 
     version: 1, // WebRTC-direct ufrag scheme used (2 when the browser refuses SDP munging)
     /** resolves once the connection is gone: ICE failed or disconnected, the node closed it, or close() */
     closed: new Promise((resolve) => { gone = resolve }),
-    /** `late` (a promise): if it resolves with an error, the stream fails with it, also while it still opens */
-    async stream (proto, first, late) {
+    /** `signal` (AbortSignal): aborting it fails the stream with its reason, also while it still opens */
+    async stream (proto, first, signal) {
       if (over) throw Error('connection closed')
       const st = open(pc.createDataChannel(''))
-      late?.then((e) => e && st.fail(e))
+      signal?.addEventListener('abort', () => st.fail(signal.reason), { once: true })
       try {
         await st.opened
         await select(st, proto, first)
