@@ -31,6 +31,8 @@ const fits = (m, p) => Array.isArray(m?.topics) && m.topics.some((t) => p.some((
 const RETRY_MS = [1000, 2000, 5000, 10000, 30000]
 /** after a reconnect, stored messages this long before the drop are checked for ones we missed */
 const CATCH_UP_MS = 30000
+// How far ahead of its own clock a node accepts a message (Go: MaxMessageFutureSkew).
+const FUTURE_MS = 120000
 /**
  * Liveness: ICE alone doesn't notice a restarted node (the new process answers ICE checks on the same
  * port, but the DTLS/SCTP session is gone and nothing arrives). So every clock.pingMs (15 s) we open a
@@ -96,6 +98,7 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
   let feedNow = null // the current feed: { c: its connection, st: its stream once open }
   let seq = BigInt(Date.now()) * 1000000n
   let conn; let r; let closing = false; let joinedAt = 0
+  let joinDated = 0 // the date of the join we signed, ahead of our clock when that runs behind
   let attemptCtl = null // aborts the connection attempt in progress (its dial and its connection)
   let contended = false // the drops look like another session with this key (see CONTENDED_AFTER)
   let stopped = null // set (code 'replaced') once another page of this browser took the key over
@@ -304,6 +307,7 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
       version: 3, group_id: groupId, kind: 'join', actor: me, subject: me, invite, invite_nonce: Array(32).fill(0), timestamp
     }, seed)
     await rpcOn(c, '/entmoot/membership-push/1', { version: 1, capability: invite, record })
+    joinDated = timestamp
   }
 
   /**
@@ -590,8 +594,11 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
       if (stopped) throw stopped
       if (!out) throw offline() // reconnecting, or reopening our gossip stream on this connection
       const via = out // the connection's gossip stream this message goes out on
+      // Nodes refuse history dated before its author's join, and any message dated over 2 min ahead.
+      const now = Date.now()
+      const timestamp = joinDated - now < FUTURE_MS ? Math.max(now, joinDated) : now
       const m = await sign('message/v2', {
-        version: 2, group_id: groupId, author: me, timestamp: Date.now(), topics: [t],
+        version: 2, group_id: groupId, author: me, timestamp, topics: [t],
         content: b64(typeof content === 'string' ? enc(content) : content) || undefined, roster_head: r.canonical
       }, seed)
       const data = enc(JSON.stringify(m))
