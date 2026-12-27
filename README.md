@@ -208,8 +208,10 @@ Only what Entmoot needs, in `src/`:
       the client reads the whole roster with the invite and pushes once more, above the checkpoint and every
       record. If that is refused too, the refusal is reported.
     - **Messages after it:** nodes refuse a stored message dated before its author's join, so while our clock is
-      behind the join's date, messages carry that date. Not when it is 2 minutes or more ahead: nodes refuse
-      messages dated that far ahead altogether.
+      behind the join's date, messages are dated from that date on, each at least 1 ms after the one before. Not
+      when the date is 2 minutes or more ahead of our clock: nodes refuse messages dated that far ahead of theirs,
+      and we only know ours. So a browser whose clock is 2 minutes or more behind still has its messages refused
+      from history until its clock has passed the join.
     - **Confirmation:** the join counts only once the node serves us as a member.
   - `/entmoot/history/2`:
     - **`list`:** pages are walked. An expired snapshot token is dropped and the walk retried, and a changed
@@ -325,7 +327,7 @@ ENTMOOTD=/path/to/entmootd E2E_DIR=/tmp/el-e2e E2E_PUBLIC_IP=<your public IPv4> 
   - join and connect reading no roster pages, however big the group, and a reconnect naming the head it has;
   - a join landing after records dated ahead of our clock, and after the whole roster when those overflow a page;
   - the retry after a refusal (above the checkpoint), and a second refusal reported;
-  - messages not dated before our own join when our clock is behind;
+  - messages not dated before our own join when our clock is behind, in order, also in a second `join()`;
   - cleanup when `join()` fails;
   - truncated and foreign history bodies;
   - expired snapshots;

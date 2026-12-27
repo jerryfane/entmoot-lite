@@ -31,7 +31,8 @@ const fits = (m, p) => Array.isArray(m?.topics) && m.topics.some((t) => p.some((
 const RETRY_MS = [1000, 2000, 5000, 10000, 30000]
 /** after a reconnect, stored messages this long before the drop are checked for ones we missed */
 const CATCH_UP_MS = 30000
-// How far ahead of its own clock a node accepts a message (Go: MaxMessageFutureSkew).
+// How far ahead of its own clock a node accepts a message (Go: MaxMessageFutureSkew). We only know our clock:
+// if that is this far behind the node's, our messages after a join are still dated before it.
 const FUTURE_MS = 120000
 /**
  * Liveness: ICE alone doesn't notice a restarted node (the new process answers ICE checks on the same
@@ -98,7 +99,8 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
   let feedNow = null // the current feed: { c: its connection, st: its stream once open }
   let seq = BigInt(Date.now()) * 1000000n
   let conn; let r; let closing = false; let joinedAt = 0
-  let joinDated = 0 // the date of the join we signed, ahead of our clock when that runs behind
+  let joinDated = 0 // the date of our join, if it is ahead of our clock (which then runs behind)
+  let dated = 0 // the date of our last message
   let attemptCtl = null // aborts the connection attempt in progress (its dial and its connection)
   let contended = false // the drops look like another session with this key (see CONTENDED_AFTER)
   let stopped = null // set (code 'replaced') once another page of this browser took the key over
@@ -293,7 +295,14 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
   })
   // Whether we are a member is the node's own Go roster projection (joins, rekeys, removals,
   // bans): it serves membership to a member's key without a capability, and to no one else.
-  const asMember = (c) => standing(c, { head: r?.canonical }).catch((e) => { if (/unauthorized|not_member/.test(e.res?.error)) return null; throw e })
+  // The records dated after now tell a page that joined earlier with this key when that was.
+  const asMember = async (c) => {
+    try {
+      const m = await standing(c, { head: r?.canonical, after: Date.now() })
+      for (const x of m.records || []) if (x.kind === 'join' && x.subject?.member_id === me.member_id) joinDated = Math.max(joinDated, x.timestamp)
+      return m
+    } catch (e) { if (/unauthorized|not_member/.test(e.res?.error)) return null; throw e }
+  }
   // The node keeps every record it does not refuse and projects them in timestamp order, so a join lands
   // after every record it holds (as the node's own writer does: membership/group.go), or it could sort before a
   // removal, a revocation or another join on the same invite; and after the canonical checkpoint, which
@@ -594,9 +603,10 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
       if (stopped) throw stopped
       if (!out) throw offline() // reconnecting, or reopening our gossip stream on this connection
       const via = out // the connection's gossip stream this message goes out on
-      // Nodes refuse history dated before its author's join, and any message dated over 2 min ahead.
+      // Not before our join: nodes refuse that from history. And after our last message: messages of one date
+      // have no order, and two with the same content are one. But no date nodes may refuse as too far ahead.
       const now = Date.now()
-      const timestamp = joinDated - now < FUTURE_MS ? Math.max(now, joinDated) : now
+      const timestamp = dated = Math.max(now, ...[joinDated, dated + 1].filter((at) => at - now < FUTURE_MS))
       const m = await sign('message/v2', {
         version: 2, group_id: groupId, author: me, timestamp, topics: [t],
         content: b64(typeof content === 'string' ? enc(content) : content) || undefined, roster_head: r.canonical
