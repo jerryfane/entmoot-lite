@@ -111,6 +111,22 @@ test('join: refused as covered by the checkpoint (our clock behind), it reads th
   g.close()
 })
 
+test('publish: not dated before our own join when our clock is behind, unless nodes would refuse that date', async () => {
+  for (const [ahead, dated] of [[60000, true], [240000, false]]) {
+    const node = setup({ records: [record(1, Date.now() + ahead)] })
+    const sent = []
+    node.raw['/meshsub/1.1.0'] = async (s) => { for (;;) for (const raw of unpb(await s.lp())[2] || []) sent.push(JSON.parse(dec(unpb(raw)[2][0]))) }
+    const g = await join({ addr: node.addr, groupId: GROUP, key: edKey().seed, invite })
+    const joined = node.state.pushed[0].timestamp
+    const id = await g.publish('t/a', 'hello')
+    for (let i = 0; i < 200 && !sent.length; i++) await tick()
+    assert.equal(sent[0]?.id, id)
+    if (dated) assert.equal(sent[0].timestamp, joined)
+    else assert.ok(Math.abs(sent[0].timestamp - Date.now()) < 30000, 'our own clock')
+    g.close()
+  }
+})
+
 test('join: any refusal gets one retry after the whole roster (old nodes do not say stale), then is reported', async () => {
   const me = edKey()
   const node = setup()
