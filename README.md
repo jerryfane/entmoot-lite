@@ -211,7 +211,8 @@ Only what Entmoot needs, in `src/`:
       behind the join's date, messages are dated from that date on, each at least 1 ms after the one before. Not
       when the date is 2 minutes or more ahead of our clock: nodes refuse messages dated that far ahead of theirs,
       and we only know ours. So a browser whose clock is 2 minutes or more behind still has its messages refused
-      from history until its clock has passed the join.
+      from history until the join is less than 2 minutes ahead of its clock. A later `join()` with the same key
+      goes on after our newest message among the last 256 the node has stored.
     - **Confirmation:** the join counts only once the node serves us as a member.
   - `/entmoot/history/2`:
     - **`list`:** pages are walked. An expired snapshot token is dropped and the walk retried, and a changed

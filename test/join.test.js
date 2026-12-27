@@ -54,6 +54,7 @@ function setup ({ members = [], cpMembers = members, records = [], perPage = 512
   }
   node.handlers['/entmoot/history/2'] = (req) => {
     if (!isMember()) return { version: 2, request_id: req.request_id, error: 'unauthorized' }
+    if (req.mode === 'recent') return { version: 2, request_id: req.request_id, messages: st.messages.slice(-req.limit) }
     if (req.mode === 'list') return { version: 2, request_id: req.request_id, ids: st.messages.map((m) => m.id) }
     return node.bodies ? node.bodies(req) : { version: 2, request_id: req.request_id, messages: st.messages.filter((m) => req.ids.includes(m.id)) }
   }
@@ -117,7 +118,8 @@ test('publish: not dated before our own join when our clock is behind, unless no
     const sent = []
     node.raw['/meshsub/1.1.0'] = async (s) => { for (;;) for (const raw of unpb(await s.lp())[2] || []) sent.push(JSON.parse(dec(unpb(raw)[2][0]))) }
     const key = edKey().seed
-    // the second time the node already lists us: nothing is pushed, and the date comes from the node
+    let last = 0
+    // the second time the node already lists us: nothing is pushed, and the dates come from the node
     for (const again of [false, true]) {
       sent.length = 0
       const g = await join({ addr: node.addr, groupId: GROUP, key, invite })
@@ -128,8 +130,10 @@ test('publish: not dated before our own join when our clock is behind, unless no
       assert.equal(new Set(ids).size, 3, 'three messages')
       const dates = ids.map((id) => sent.find((m) => m.id === id).timestamp)
       assert.ok(dates[0] < dates[1] && dates[1] < dates[2], 'in order')
-      if (dated) assert.equal(dates[0], joined, `after the join, again: ${again}`)
+      if (dated) assert.equal(dates[0], again ? last + 1 : joined, `after the join, again: ${again}`)
       else assert.ok(Math.abs(dates[0] - Date.now()) < 30000, 'our own clock')
+      last = dates[2]
+      node.state.messages.push(...sent)
       g.close()
     }
   }

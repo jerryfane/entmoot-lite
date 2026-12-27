@@ -563,6 +563,13 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
 
   try { await connect(true, new AbortController()) } catch (e) { shutdown(); throw e }
   joinedAt = Date.now()
+  // Our clock is behind our join, and an earlier page may have written with this key since: go on after its
+  // newest message, or the same words would get the same date and be the same message.
+  if (joinDated > joinedAt) {
+    try {
+      for (const m of await recent(['#'], RECENT_MAX)) if (m.author.member_id === me.member_id) dated = Math.max(dated, m.timestamp)
+    } catch (e) { onerror(e) }
+  }
 
   const g = {
     me,
