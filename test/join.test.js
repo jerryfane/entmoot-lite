@@ -3,6 +3,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { join } from '../src/index.js'
+import { clock } from '../src/clock.js'
 import { dial } from '../src/webrtc.js'
 import { sign } from '../src/entmoot.js'
 import { b64, dec, enc, lp } from '../src/util.js'
@@ -137,6 +138,71 @@ test('publish: not dated before our own join when our clock is behind, unless no
       g.close()
     }
   }
+})
+
+/** a node that lists `me` since a join dated `ahead` ms from now; sent: the messages published to it */
+function listed (me, ahead, messages = []) {
+  const joined = Date.now() + ahead
+  const node = setup({ members: [memberOf(me.pub)], records: [{ ...record(1, joined), subject: { member_id: memberOf(me.pub) } }], messages })
+  const sent = []
+  node.raw['/meshsub/1.1.0'] = async (s) => { for (;;) { const r = unpb(await s.lp()); if (r[1]) node.subscribed = true; for (const raw of r[2] || []) sent.push(JSON.parse(dec(unpb(raw)[2][0]))) } }
+  const dateOf = async (id) => {
+    for (let i = 0; i < 200 && !sent.some((m) => m.id === id); i++) await tick()
+    return sent.find((m) => m.id === id).timestamp
+  }
+  return { node, joined, dateOf }
+}
+const mine = (me, timestamp) => sign('message/v2', { version: 2, group_id: GROUP, author: { entmoot_pubkey: b64(me.pub), member_id: memberOf(me.pub), peer_id: 'x' }, timestamp, topics: ['t/a'], content: b64(Buffer.from('hello')), roster_head: CP }, me.seed)
+
+test('join: what we wrote last is asked for before we subscribe, and a node that fails or never answers does not stop the join', async () => {
+  const { pingWaitMs } = clock
+  clock.pingWaitMs = 100
+  try {
+    for (const [answer, reported] of [
+      [(req, normal) => normal(req), null],
+      [(req) => ({ version: 2, request_id: req.request_id, error: 'unavailable' }), /unavailable/],
+      [() => new Promise(() => {}), /in time/]
+    ]) {
+      const me = edKey()
+      const { node, joined, dateOf } = listed(me, 60000)
+      const normal = node.handlers['/entmoot/history/2']
+      const early = []
+      node.handlers['/entmoot/history/2'] = (req) => { early.push(!!node.subscribed); return answer(req, normal) }
+      const errors = []
+      const g = await join({ addr: node.addr, groupId: GROUP, key: me.seed, onerror: (e) => errors.push(e.message) })
+      assert.deepEqual(early, [false], 'asked once, before subscribing')
+      assert.equal(errors.length, reported ? 1 : 0)
+      if (reported) assert.match(errors[0], reported)
+      assert.equal(await dateOf(await g.publish('t/a', 'hello')), joined)
+      g.close()
+    }
+  } finally { clock.pingWaitMs = pingWaitMs }
+})
+
+test('join: goes on after our newest message it can follow, not one dated far ahead', async () => {
+  const me = edKey()
+  const { node, joined, dateOf } = listed(me, 60000)
+  node.state.messages.push(await mine(me, joined), await mine(me, joined + 1), await mine(me, joined + 30000), await mine(me, joined + 240000))
+  const g = await join({ addr: node.addr, groupId: GROUP, key: me.seed })
+  assert.equal(await dateOf(await g.publish('t/a', 'hello')), joined + 2)
+  g.close()
+})
+
+test('publish: dated by our clock again once it ran fast and is corrected', async () => {
+  const me = edKey()
+  const { node, dateOf } = listed(me, -1000)
+  const g = await join({ addr: node.addr, groupId: GROUP, key: me.seed })
+  const now = Date.now
+  let fast
+  try {
+    Date.now = () => now() + 60000
+    fast = await g.publish('t/a', 'hello')
+  } finally { Date.now = now }
+  assert.ok(await dateOf(fast) - Date.now() > 30000, 'written on the fast clock')
+  const next = await dateOf(await g.publish('t/a', 'hello'))
+  assert.ok(Math.abs(next - Date.now()) < 10000, 'our own clock')
+  assert.ok(await dateOf(await g.publish('t/a', 'hello')) > next, 'in order')
+  g.close()
 })
 
 test('join: any refusal gets one retry after the whole roster (old nodes do not say stale), then is reported', async () => {

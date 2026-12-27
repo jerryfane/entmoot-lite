@@ -34,6 +34,9 @@ const CATCH_UP_MS = 30000
 // How far ahead of its own clock a node accepts a message (Go: MaxMessageFutureSkew). We only know our clock:
 // if that is this far behind the node's, our messages after a join are still dated before it.
 const FUTURE_MS = 120000
+// How far past the present a message may be dated to follow our previous one (Go: maxOrderLead). One further
+// ahead was dated by a clock since corrected, and following it would near the date nodes refuse.
+const ORDER_MS = 5000
 /**
  * Liveness: ICE alone doesn't notice a restarted node (the new process answers ICE checks on the same
  * port, but the DTLS/SCTP session is gone and nothing arrives). So every clock.pingMs (15 s) we open a
@@ -311,6 +314,15 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
     const cp = held.checkpoints?.find((x) => x.id === held.canonical)
     return Math.max(Date.now(), (cp?.timestamp || 0) + 1, ...(held.records || []).map((x) => x.timestamp + 1))
   }
+  /** the earliest date for a message written now: not before our join, unless nodes may refuse that date */
+  const present = (now) => joinDated - now < FUTURE_MS ? Math.max(now, joinDated) : now
+  /** the date of our newest stored message that a message dated from `at` on can follow, or 0 */
+  const lastDated = async (c, at) => {
+    const { messages = [] } = await rpcOn(c, HISTORY, { version: 2, mode: 'recent', topics: ['#'], limit: RECENT_MAX })
+    const ours = messages.filter((m) => m?.group_id === groupId && m.author?.member_id === me.member_id && m.timestamp >= at && m.timestamp - at < ORDER_MS)
+    for (const m of ours.sort((a, b) => b.timestamp - a.timestamp)) if (await verify(m)) return m.timestamp
+    return 0
+  }
   const pushJoin = async (c, timestamp) => {
     const record = await sign('membership-record/v3', {
       version: 3, group_id: groupId, kind: 'join', actor: me, subject: me, invite, invite_nonce: Array(32).fill(0), timestamp
@@ -351,6 +363,14 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
         }
         m = await asMember(c)
         if (!m) throw Error('join record not applied by the node')
+      } else if (first && present(Date.now()) > Date.now()) {
+        // Our clock is behind our join, and an earlier page may have written with this key since: go on after its
+        // newest message, or the same words would get the same date and be the same message. Before we subscribe,
+        // as the page has no g to receive messages with yet; and not for long, as we can do without.
+        const deadline = wait(clock.pingWaitMs, 'deadline')
+        try {
+          dated = await Promise.race([lastDated(c, present(Date.now())), deadline.then(() => { throw Error('the node did not say in time what we wrote last') })])
+        } catch (e) { onerror(e) } finally { deadline.cancel() }
       }
       // GossipSub: subscribe only now that we are on the roster (the node drops non-member SUBSCRIBEs).
       // In feed mode the stream only carries our messages out: the feed brings the ones we want.
@@ -563,13 +583,6 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
 
   try { await connect(true, new AbortController()) } catch (e) { shutdown(); throw e }
   joinedAt = Date.now()
-  // Our clock is behind our join, and an earlier page may have written with this key since: go on after its
-  // newest message, or the same words would get the same date and be the same message.
-  if (joinDated > joinedAt) {
-    try {
-      for (const m of await recent(['#'], RECENT_MAX)) if (m.author.member_id === me.member_id) dated = Math.max(dated, m.timestamp)
-    } catch (e) { onerror(e) }
-  }
 
   const g = {
     me,
@@ -612,8 +625,8 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
       const via = out // the connection's gossip stream this message goes out on
       // Not before our join: nodes refuse that from history. And after our last message: messages of one date
       // have no order, and two with the same content are one. But no date nodes may refuse as too far ahead.
-      const now = Date.now()
-      const timestamp = dated = Math.max(now, ...[joinDated, dated + 1].filter((at) => at - now < FUTURE_MS))
+      const now = Date.now(); const at = present(now)
+      const timestamp = dated = dated >= at && dated - at < ORDER_MS && dated + 1 - now < FUTURE_MS ? dated + 1 : at
       const m = await sign('message/v2', {
         version: 2, group_id: groupId, author: me, timestamp, topics: [t],
         content: b64(typeof content === 'string' ? enc(content) : content) || undefined, roster_head: r.canonical
