@@ -207,6 +207,55 @@ test('publish: no date is used twice once our messages fill the 5 s after the jo
   g.close()
 })
 
+test('publish: waits rather than send a date 2 minutes ahead of our clock', async () => {
+  const me = edKey()
+  const { node, joined, dateOf } = listed(me, 60000)
+  const g = await join({ addr: node.addr, groupId: GROUP, key: me.seed })
+  const { now } = Date; const { timer } = clock
+  let at = joined - 119999
+  try {
+    Date.now = () => at
+    clock.timer = (ms, fn, kind) => kind === 'future' ? (at += ms, queueMicrotask(fn), () => {}) : timer(ms, fn, kind)
+    for (let i = 0; i < 3; i++) {
+      const date = await dateOf(await g.publish('t/a', 'hello'))
+      assert.equal(date, joined + i)
+      assert.ok(date - at < 120000, `message ${i} is dated ${date - at} ms ahead`)
+    }
+  } finally { Date.now = now; clock.timer = timer }
+  g.close()
+})
+
+test('publish: no date is used twice after our clock ran ahead and is set back', async () => {
+  const me = edKey()
+  const { node, joined, dateOf } = listed(me, 60000)
+  const g = await join({ addr: node.addr, groupId: GROUP, key: me.seed })
+  assert.equal(await dateOf(await g.publish('t/a', 'hello')), joined)
+  const { now } = Date
+  try {
+    Date.now = () => now() + 180000
+    await g.publish('t/a', 'hello')
+  } finally { Date.now = now }
+  assert.equal(await dateOf(await g.publish('t/a', 'hello')), joined + 1)
+  g.close()
+})
+
+test('join: a history stream that never opens is given up too', async () => {
+  const { lookupMs } = clock
+  clock.lookupMs = 100
+  try {
+    const me = edKey()
+    const { node } = listed(me, 60000)
+    const answer = node.handlers['/entmoot/membership/1']
+    let asked
+    node.handlers['/entmoot/membership/1'] = (req) => { node.holdNext(); asked = node.channels.length; return answer(req) }
+    const errors = []
+    const g = await join({ addr: node.addr, groupId: GROUP, key: me.seed, onerror: (e) => errors.push(e.message) })
+    assert.match(errors.join(), /in time/)
+    assert.equal(node.channels[asked].client.readyState, 'closed', 'its channel is closed')
+    g.close()
+  } finally { clock.lookupMs = lookupMs }
+})
+
 test('join: goes on after our newest message it can follow, not one dated far ahead', async () => {
   const me = edKey()
   const { node, joined, dateOf } = listed(me, 60000)
