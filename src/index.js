@@ -196,11 +196,10 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
   }
 
   // Entmoot sync protocols: one JSON line, half-close, one JSON reply. Errors carry the reply.
-  // `late` (a promise): once it resolves the answer is not needed any more, and the stream is closed.
+  // `late`: see conn.stream.
   const rpcOn = async (c, proto, req, late) => {
     if (!c) throw offline()
-    const st = await c.stream(proto, enc(JSON.stringify({ request_id: b64(random(9)), group_id: groupId, ...req }) + '\n'))
-    late?.then(() => st.close())
+    const st = await c.stream(proto, enc(JSON.stringify({ request_id: b64(random(9)), group_id: groupId, ...req }) + '\n'), late)
     st.end()
     const r = JSON.parse(dec(await st.all()))
     if (r.error) throw Object.assign(Error(`${proto}: ${r.error}${r.reason ? ' (' + r.reason + ')' : ''}`), { res: r })
@@ -321,21 +320,23 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
   /**
    * the date for our next message: after our newest one that is less than ORDER_MS past the present (unless
    * nodes may refuse that date), and one no message of ours has: two of one date have no order, and with the
-   * same content they are one message
+   * same content they are one message. Stepping past those can reach a date nodes may refuse: see publish().
    */
   const nextDate = () => {
     const now = Date.now(); const from = present(now)
     let at = from
-    for (const d of dates) if (d < from) dates.delete(d); else if (d >= at && d - from < ORDER_MS && d + 1 - now < FUTURE_MS) at = d + 1
+    for (const d of dates) if (d >= at && d - from < ORDER_MS && d + 1 - now < FUTURE_MS) at = d + 1
     while (dates.has(at)) at++
     dates.add(at)
     return at
   }
-  /** note the dates of our stored messages; `late` (a promise) ends the wait for them */
+  /**
+   * note the dates of our stored messages. Not verified, which takes seconds for a full answer on a slow device:
+   * false ones could only move our next date by ORDER_MS and 1 ms for each.
+   */
   const noteDates = async (c, late) => {
     const { messages = [] } = await rpcOn(c, HISTORY, { version: 2, mode: 'recent', topics: ['#'], limit: RECENT_MAX }, late)
-    const from = present(Date.now())
-    for (const m of messages) if (m?.group_id === groupId && m.author?.member_id === me.member_id && m.timestamp >= from && await verify(m)) dates.add(m.timestamp)
+    for (const m of messages) if (m?.group_id === groupId && m.author?.member_id === me.member_id && Number.isSafeInteger(m.timestamp)) dates.add(m.timestamp)
   }
   const pushJoin = async (c, timestamp) => {
     const record = await sign('membership-record/v3', {
@@ -383,7 +384,7 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
         // as the page has no g to receive messages with yet; and not for long, as we can do without.
         const late = wait(clock.lookupMs, 'deadline')
         try {
-          await Promise.race([noteDates(c, late), late.then(() => { throw Error('the node did not say in time what we wrote last') })])
+          await noteDates(c, late.then((over) => over && Error('the node did not say in time what we wrote last')))
         } catch (e) { onerror(e) } finally { late.cancel() }
       }
       // GossipSub: subscribe only now that we are on the roster (the node drops non-member SUBSCRIBEs).
@@ -637,8 +638,11 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
       if (stopped) throw stopped
       if (!out) throw offline() // reconnecting, or reopening our gossip stream on this connection
       const via = out // the connection's gossip stream this message goes out on
+      const timestamp = nextDate()
+      const early = timestamp - Date.now() - FUTURE_MS
+      if (early >= 0) await wait(early + 1, 'future') // until nodes accept that date
       const m = await sign('message/v2', {
-        version: 2, group_id: groupId, author: me, timestamp: nextDate(), topics: [t],
+        version: 2, group_id: groupId, author: me, timestamp, topics: [t],
         content: b64(typeof content === 'string' ? enc(content) : content) || undefined, roster_head: r.canonical
       }, seed)
       const data = enc(JSON.stringify(m))
