@@ -116,14 +116,22 @@ test('publish: not dated before our own join when our clock is behind, unless no
     const node = setup({ records: [record(1, Date.now() + ahead)] })
     const sent = []
     node.raw['/meshsub/1.1.0'] = async (s) => { for (;;) for (const raw of unpb(await s.lp())[2] || []) sent.push(JSON.parse(dec(unpb(raw)[2][0]))) }
-    const g = await join({ addr: node.addr, groupId: GROUP, key: edKey().seed, invite })
-    const joined = node.state.pushed[0].timestamp
-    const id = await g.publish('t/a', 'hello')
-    for (let i = 0; i < 200 && !sent.length; i++) await tick()
-    assert.equal(sent[0]?.id, id)
-    if (dated) assert.equal(sent[0].timestamp, joined)
-    else assert.ok(Math.abs(sent[0].timestamp - Date.now()) < 30000, 'our own clock')
-    g.close()
+    const key = edKey().seed
+    // the second time the node already lists us: nothing is pushed, and the date comes from the node
+    for (const again of [false, true]) {
+      sent.length = 0
+      const g = await join({ addr: node.addr, groupId: GROUP, key, invite })
+      assert.equal(node.state.pushed.length, 1)
+      const joined = node.state.pushed[0].timestamp
+      const ids = await Promise.all([1, 2, 3].map(() => g.publish('t/a', 'hello'))) // the same words, at once
+      for (let i = 0; i < 200 && sent.length < 3; i++) await tick()
+      assert.equal(new Set(ids).size, 3, 'three messages')
+      const dates = ids.map((id) => sent.find((m) => m.id === id).timestamp)
+      assert.ok(dates[0] < dates[1] && dates[1] < dates[2], 'in order')
+      if (dated) assert.equal(dates[0], joined, `after the join, again: ${again}`)
+      else assert.ok(Math.abs(dates[0] - Date.now()) < 30000, 'our own clock')
+      g.close()
+    }
   }
 })
 
