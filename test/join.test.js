@@ -155,8 +155,8 @@ function listed (me, ahead, messages = []) {
 const mine = (me, timestamp) => sign('message/v2', { version: 2, group_id: GROUP, author: { entmoot_pubkey: b64(me.pub), member_id: memberOf(me.pub), peer_id: 'x' }, timestamp, topics: ['t/a'], content: b64(Buffer.from('hello')), roster_head: CP }, me.seed)
 
 test('join: what we wrote last is asked for before we subscribe, and a node that fails or never answers does not stop the join', async () => {
-  const { pingWaitMs } = clock
-  clock.pingWaitMs = 100
+  const { lookupMs } = clock
+  clock.lookupMs = 100
   try {
     for (const [answer, reported] of [
       [(req, normal) => normal(req), null],
@@ -176,7 +176,35 @@ test('join: what we wrote last is asked for before we subscribe, and a node that
       assert.equal(await dateOf(await g.publish('t/a', 'hello')), joined)
       g.close()
     }
-  } finally { clock.pingWaitMs = pingWaitMs }
+  } finally { clock.lookupMs = lookupMs }
+})
+
+test('join: a connection lost while we ask what we wrote last fails the join', async () => {
+  const me = edKey()
+  const { node } = listed(me, 60000)
+  node.handlers['/entmoot/history/2'] = () => { node.pc.connectionState = 'failed'; node.pc.onconnectionstatechange(); return new Promise(() => {}) }
+  const joining = join({ addr: node.addr, groupId: GROUP, key: me.seed, onerror () {} })
+  await assert.rejects(Promise.race([joining, new Promise((resolve) => setTimeout(resolve, 3000))]), /connection closed/)
+})
+
+test('join: near the 2 minute limit it goes on after our newest message a node still accepts a successor of', async () => {
+  const me = edKey()
+  const { node, joined, dateOf } = listed(me, 118000)
+  node.state.messages.push(await mine(me, joined), await mine(me, joined + 1000), await mine(me, joined + 4000))
+  const g = await join({ addr: node.addr, groupId: GROUP, key: me.seed })
+  assert.equal(await dateOf(await g.publish('t/a', 'hello')), joined + 1001)
+  g.close()
+})
+
+test('publish: no date is used twice once our messages fill the 5 s after the join', async () => {
+  const me = edKey()
+  const { node, joined, dateOf } = listed(me, 60000)
+  node.state.messages.push(await mine(me, joined), await mine(me, joined + 4998))
+  const g = await join({ addr: node.addr, groupId: GROUP, key: me.seed })
+  const dates = []
+  for (let i = 0; i < 4; i++) dates.push(await dateOf(await g.publish('t/a', 'hello')) - joined)
+  assert.deepEqual(dates, [4999, 5000, 5001, 5002])
+  g.close()
 })
 
 test('join: goes on after our newest message it can follow, not one dated far ahead', async () => {

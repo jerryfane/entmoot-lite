@@ -159,11 +159,12 @@ export async function dial (addr, seed, pub, handlers, timeout = 20000, signal) 
   const a = parseAddr(addr)
   if (signal?.aborted) throw signal.reason ?? Error('dial aborted')
   const pc = new RTCPeerConnection()
-  let gone
+  let gone; let over = false
   // A closed RTCPeerConnection does not close its data channels, so a read on one would wait forever:
   // when the connection ends, every stream still open on it fails, and so does whoever awaits it.
   const streams = new Set()
-  const ended = () => { gone(); for (const st of streams) st.fail(Error('connection closed')); streams.clear() }
+  // A stream opened after that would wait forever too, so none is.
+  const ended = () => { over = true; gone(); for (const st of streams) st.fail(Error('connection closed')); streams.clear() }
   const open = (dc) => {
     for (const s of streams) if (s.dc.readyState === 'closed') streams.delete(s)
     const st = new Stream(dc); streams.add(st); return st
@@ -174,6 +175,7 @@ export async function dial (addr, seed, pub, handlers, timeout = 20000, signal) 
     /** resolves once the connection is gone: ICE failed or disconnected, the node closed it, or close() */
     closed: new Promise((resolve) => { gone = resolve }),
     async stream (proto, first) {
+      if (over) throw Error('connection closed')
       const st = open(pc.createDataChannel(''))
       try {
         await st.opened
