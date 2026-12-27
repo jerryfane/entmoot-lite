@@ -177,6 +177,7 @@ export async function dial (addr, seed, pub, handlers, timeout = 20000, signal) 
     /** `signal` (AbortSignal): aborting it fails the stream with its reason, also while it still opens */
     async stream (proto, first, signal) {
       if (over) throw Error('connection closed')
+      if (signal?.aborted) throw signal.reason
       const st = open(pc.createDataChannel(''))
       signal?.addEventListener('abort', () => st.fail(signal.reason), { once: true })
       try {

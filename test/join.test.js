@@ -447,6 +447,15 @@ test('join fails with the browser requirement when native Ed25519 is missing', a
   } finally { s.importKey = orig }
 })
 
+test('conn.stream opens nothing on a signal that is already aborted', async () => {
+  const node = setup(); const me = edKey()
+  const conn = await dial(node.addr, me.seed, me.pub, {})
+  const before = node.channels.length
+  await assert.rejects(conn.stream('/nope/1', undefined, AbortSignal.abort(Error('too late'))), /too late/)
+  assert.equal(node.channels.length, before)
+  conn.close()
+})
+
 test('conn.stream closes the channel when the protocol is refused', async () => {
   const node = fakeNode()
   const me = edKey()

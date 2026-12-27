@@ -13,7 +13,8 @@ let n = 0
 /** a signed message on t/a from another member, timestamped now; its text ends in a running number */
 export const msg = (text) => sign('message/v2', { version: 2, group_id: GROUP, author: authorInfo, timestamp: Date.now(), topics: ['t/a'], content: b64(Buffer.from(text + ' ' + ++n)), roster_head: CP }, author.seed)
 const gossip = async (m) => lp(pb([[2, pb([[2, enc(JSON.stringify(m))], [4, await pubsubTopic(GROUP)]])]]))
-export const until = async (fn, ms = 3000) => { for (const end = Date.now() + ms; !fn(); await new Promise((resolve) => setTimeout(resolve, 5))) if (Date.now() > end) throw Error('timed out: ' + fn) }
+// performance.now(), as tests hold Date.now
+export const until = async (fn, ms = 3000) => { for (const end = performance.now() + ms; !fn(); await new Promise((resolve) => setTimeout(resolve, 5))) if (performance.now() > end) throw Error('timed out: ' + fn) }
 
 /**
  * A fake node where `me` is a member. node.messages: stored messages; node.members: member ids;

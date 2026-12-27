@@ -20,7 +20,7 @@ const heldClock = (node) => {
   let at = now(); let pings = 0
   Date.now = () => at
   node.raw['/ipfs/ping/1.0.0'] = async (s) => { pings++; s.write((await s.read(32)).slice()) }
-  return async (ms) => { at += ms; const n = pings + 2; while (pings < n) await tick(5) }
+  return async (ms) => { at += ms; const n = pings + 2; await until(() => pings >= n) }
 }
 /** backoff waits end at once (and are logged); other timers (pings, deadlines) are real */
 const instantBackoff = () => {
