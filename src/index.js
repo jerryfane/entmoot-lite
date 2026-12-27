@@ -196,10 +196,10 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
   }
 
   // Entmoot sync protocols: one JSON line, half-close, one JSON reply. Errors carry the reply.
-  // `late`: see conn.stream.
-  const rpcOn = async (c, proto, req, late) => {
+  // `signal`: see conn.stream.
+  const rpcOn = async (c, proto, req, signal) => {
     if (!c) throw offline()
-    const st = await c.stream(proto, enc(JSON.stringify({ request_id: b64(random(9)), group_id: groupId, ...req }) + '\n'), late)
+    const st = await c.stream(proto, enc(JSON.stringify({ request_id: b64(random(9)), group_id: groupId, ...req }) + '\n'), signal)
     st.end()
     const r = JSON.parse(dec(await st.all()))
     if (r.error) throw Object.assign(Error(`${proto}: ${r.error}${r.reason ? ' (' + r.reason + ')' : ''}`), { res: r })
@@ -334,8 +334,8 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
    * note the dates of our stored messages. Not verified, which takes seconds for a full answer on a slow device:
    * false ones could only move our next date by ORDER_MS and 1 ms for each.
    */
-  const noteDates = async (c, late) => {
-    const { messages = [] } = await rpcOn(c, HISTORY, { version: 2, mode: 'recent', topics: ['#'], limit: RECENT_MAX }, late)
+  const noteDates = async (c, signal) => {
+    const { messages = [] } = await rpcOn(c, HISTORY, { version: 2, mode: 'recent', topics: ['#'], limit: RECENT_MAX }, signal)
     for (const m of messages) if (m?.group_id === groupId && m.author?.member_id === me.member_id && Number.isSafeInteger(m.timestamp)) dates.add(m.timestamp)
   }
   const pushJoin = async (c, timestamp) => {
@@ -382,10 +382,10 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
         // Our clock is behind our join, and an earlier page may have written with this key since: go on after its
         // newest message, or the same words would get the same date and be the same message. Before we subscribe,
         // as the page has no g to receive messages with yet; and not for long, as we can do without.
-        const late = wait(clock.lookupMs, 'deadline')
-        try {
-          await noteDates(c, late.then((over) => over && Error('the node did not say in time what we wrote last')))
-        } catch (e) { onerror(e) } finally { late.cancel() }
+        const lookup = new AbortController()
+        const deadline = wait(clock.lookupMs, 'deadline')
+        deadline.then((over) => over && lookup.abort(Error('the node did not say in time what we wrote last')))
+        try { await noteDates(c, lookup.signal) } catch (e) { onerror(e) } finally { deadline.cancel() }
       }
       // GossipSub: subscribe only now that we are on the roster (the node drops non-member SUBSCRIBEs).
       // In feed mode the stream only carries our messages out: the feed brings the ones we want.
@@ -638,12 +638,13 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
       if (stopped) throw stopped
       if (!out) throw offline() // reconnecting, or reopening our gossip stream on this connection
       const via = out // the connection's gossip stream this message goes out on
+      const body = b64(typeof content === 'string' ? enc(content) : content) || undefined // now: the caller may reuse its buffer
       const timestamp = nextDate()
       const early = timestamp - Date.now() - FUTURE_MS
       if (early >= 0) await wait(early + 1, 'future') // until nodes accept that date
       const m = await sign('message/v2', {
         version: 2, group_id: groupId, author: me, timestamp, topics: [t],
-        content: b64(typeof content === 'string' ? enc(content) : content) || undefined, roster_head: r.canonical
+        content: body, roster_head: r.canonical
       }, seed)
       const data = enc(JSON.stringify(m))
       const sn = new Uint8Array(8); new DataView(sn.buffer).setBigUint64(0, ++seq)

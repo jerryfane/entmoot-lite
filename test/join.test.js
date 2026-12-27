@@ -6,7 +6,7 @@ import { join } from '../src/index.js'
 import { clock } from '../src/clock.js'
 import { dial } from '../src/webrtc.js'
 import { sign } from '../src/entmoot.js'
-import { b64, dec, enc, lp } from '../src/util.js'
+import { b64, dec, enc, lp, unb64 } from '../src/util.js'
 import { pb, unpb } from '../src/pb.js'
 import { pubsubTopic } from '../src/entmoot.js'
 import { fakeNode, edKey, memberOf, tick } from './fake-node.js'
@@ -150,7 +150,7 @@ function listed (me, ahead, messages = []) {
     for (let i = 0; i < 200 && !sent.some((m) => m.id === id); i++) await tick()
     return sent.find((m) => m.id === id).timestamp
   }
-  return { node, joined, dateOf }
+  return { node, joined, dateOf, sent }
 }
 const mine = (me, timestamp) => sign('message/v2', { version: 2, group_id: GROUP, author: { entmoot_pubkey: b64(me.pub), member_id: memberOf(me.pub), peer_id: 'x' }, timestamp, topics: ['t/a'], content: b64(Buffer.from('hello')), roster_head: CP }, me.seed)
 
@@ -221,6 +221,25 @@ test('publish: waits rather than send a date 2 minutes ahead of our clock', asyn
       assert.equal(date, joined + i)
       assert.ok(date - at < 120000, `message ${i} is dated ${date - at} ms ahead`)
     }
+  } finally { Date.now = now; clock.timer = timer }
+  g.close()
+})
+
+test('publish: a message that waits carries the content it was called with', async () => {
+  const me = edKey()
+  const { node, joined, dateOf, sent } = listed(me, 60000)
+  const g = await join({ addr: node.addr, groupId: GROUP, key: me.seed })
+  const { now } = Date; const { timer } = clock
+  const content = enc('mine')
+  let at = joined - 119999; let waited = 0
+  try {
+    Date.now = () => at
+    clock.timer = (ms, fn, kind) => kind === 'future' ? (waited++, at += ms, content.fill(0), queueMicrotask(fn), () => {}) : timer(ms, fn, kind)
+    await g.publish('t/a', 'first')
+    const id = await g.publish('t/a', content)
+    await dateOf(id)
+    assert.equal(waited, 1)
+    assert.equal(dec(unb64(sent.find((m) => m.id === id).content)), 'mine')
   } finally { Date.now = now; clock.timer = timer }
   g.close()
 })

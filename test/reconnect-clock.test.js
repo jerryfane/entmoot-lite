@@ -10,7 +10,18 @@ import { pb, unpb } from '../src/pb.js'
 import { dec, enc, lp } from '../src/util.js'
 
 const real = { ...clock }
-test.afterEach(() => Object.assign(clock, real))
+const { now } = Date
+test.afterEach(() => { Object.assign(clock, real); Date.now = now })
+/**
+ * Date.now stands still, so a slow host cannot let resubscribeMs pass. The returned function moves it on by ms
+ * and resolves once the client has checked it: the second ping from then on comes after the check of the first.
+ */
+const heldClock = (node) => {
+  let at = now(); let pings = 0
+  Date.now = () => at
+  node.raw['/ipfs/ping/1.0.0'] = async (s) => { pings++; s.write((await s.read(32)).slice()) }
+  return async (ms) => { at += ms; const n = pings + 2; while (pings < n) await tick(5) }
+}
 /** backoff waits end at once (and are logged); other timers (pings, deadlines) are real */
 const instantBackoff = () => {
   const log = []
@@ -123,29 +134,30 @@ test('gossip lost: the wait counts from the last gossip stream ending, not from 
 test('resubscribe: nothing on our topic for resubscribeMs sends SUBSCRIBE again on the same connection', async () => {
   const { me, node } = member()
   clock.pingMs = 20; clock.resubscribeMs = 100
-  node.raw['/ipfs/ping/1.0.0'] = async (s) => s.write((await s.read(32)).slice())
+  const pass = heldClock(node)
   const grafts = []
   node.raw['/meshsub/1.1.0'] = async (s) => { const pc = node.pc; for (;;) { const r = unpb(await s.lp()); if (r[1]) { node.subscribed.push(pc); grafts.push(!!r[3]) } } }
   const g = await join({ addr: node.addr, groupId: GROUP, key: me.seed })
   const pc = node.pc
-  await until(() => node.subscribed.length >= 3)
+  await until(() => node.subscribed.length === 1)
+  for (const [ms, want] of [[99, 1], [1, 2], [0, 2], [99, 2], [1, 3]]) {
+    await pass(ms)
+    assert.equal(node.subscribed.length, want, 'once per resubscribeMs, not at every ping')
+  }
   assert.ok(node.subscribed.every((x) => x === pc), 'no reconnect, the same connection')
-  assert.deepEqual(grafts.slice(0, 3), [true, false, false], 'GRAFT only with the first SUBSCRIBE: a repeat inside a PRUNE backoff would renew it')
-  const n = node.subscribed.length
-  await tick(200)
-  assert.ok(node.subscribed.length - n < 5, `once per resubscribeMs, not at every ping (${node.subscribed.length - n} in 200 ms)`)
+  assert.deepEqual(grafts, [true, false, false], 'GRAFT only with the first SUBSCRIBE: a repeat inside a PRUNE backoff would renew it')
   g.close()
 })
 
 test('resubscribe: IHAVEs on our topic keep it from repeating', async () => {
   const { me, node } = member()
   clock.pingMs = 20; clock.resubscribeMs = 150
-  node.raw['/ipfs/ping/1.0.0'] = async (s) => s.write((await s.read(32)).slice())
+  const pass = heldClock(node)
   const g = await join({ addr: node.addr, groupId: GROUP, key: me.seed })
   await until(() => node.subscribed.length === 1)
   const st = await node.pc.openToClient('/meshsub/1.1.0')
   const topic = await pubsubTopic(GROUP)
-  for (let i = 0; i < 12; i++) { st.write(lp(pb([[3, pb([[1, pb([[1, topic], [2, [new Uint8Array(32).fill(i)]]])]])]]))); await tick(40) }
+  for (let i = 0; i < 4; i++) { await pass(100); st.write(lp(pb([[3, pb([[1, pb([[1, topic], [2, [new Uint8Array(32).fill(i)]]])]])]]))); await pass(0) }
   assert.equal(node.subscribed.length, 1)
   g.close()
 })
@@ -165,10 +177,12 @@ test('resubscribe: IHAVEs on another topic do not count as ours', async () => {
 test('resubscribe: messages on our topic keep it from repeating', async () => {
   const { me, node } = member()
   clock.pingMs = 20; clock.resubscribeMs = 150
-  node.raw['/ipfs/ping/1.0.0'] = async (s) => s.write((await s.read(32)).slice())
+  const pass = heldClock(node)
   const g = await join({ addr: node.addr, groupId: GROUP, key: me.seed })
   await until(() => node.subscribed.length === 1)
-  for (let i = 0; i < 12; i++) { await node.live(await msg('m' + i)); await tick(40) }
+  const got = []
+  g.on('#', (m) => got.push(m))
+  for (let i = 0; i < 4; i++) { await pass(100); await node.live(await msg('m' + i)); await until(() => got.length > i) }
   assert.equal(node.subscribed.length, 1)
   g.close()
 })
