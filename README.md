@@ -214,7 +214,9 @@ Only what Entmoot needs, in `src/`:
       from history until the join is less than 2 minutes ahead of its clock. While our clock is behind the join, a
       later `join()` with the same key goes on after our newest message among the last 256 the node has stored; if
       the node does not say which that is within 10 s, `onerror` gets the reason and the join goes on without it.
-      A message more than 5 s ahead was dated by a clock since corrected, and the next one does not follow it.
+      The next message follows the previous one only if that is less than 5 s past the present, or past the join
+      while our clock is behind it; one further ahead was most likely dated by a clock since corrected. No date is
+      used twice.
     - **Confirmation:** the join counts only once the node serves us as a member.
   - `/entmoot/history/2`:
     - **`list`:** pages are walked. An expired snapshot token is dropped and the walk retried, and a changed

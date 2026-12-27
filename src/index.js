@@ -103,7 +103,7 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
   let seq = BigInt(Date.now()) * 1000000n
   let conn; let r; let closing = false; let joinedAt = 0
   let joinDated = 0 // the date of our join, if it is ahead of our clock (which then runs behind)
-  let dated = 0 // the date of our last message
+  const dates = new Set() // the dates of our messages, as far as we know
   let attemptCtl = null // aborts the connection attempt in progress (its dial and its connection)
   let contended = false // the drops look like another session with this key (see CONTENDED_AFTER)
   let stopped = null // set (code 'replaced') once another page of this browser took the key over
@@ -196,9 +196,11 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
   }
 
   // Entmoot sync protocols: one JSON line, half-close, one JSON reply. Errors carry the reply.
-  const rpcOn = async (c, proto, req) => {
+  // `late` (a promise): once it resolves the answer is not needed any more, and the stream is closed.
+  const rpcOn = async (c, proto, req, late) => {
     if (!c) throw offline()
     const st = await c.stream(proto, enc(JSON.stringify({ request_id: b64(random(9)), group_id: groupId, ...req }) + '\n'))
+    late?.then(() => st.close())
     st.end()
     const r = JSON.parse(dec(await st.all()))
     if (r.error) throw Object.assign(Error(`${proto}: ${r.error}${r.reason ? ' (' + r.reason + ')' : ''}`), { res: r })
@@ -316,12 +318,24 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
   }
   /** the earliest date for a message written now: not before our join, unless nodes may refuse that date */
   const present = (now) => joinDated - now < FUTURE_MS ? Math.max(now, joinDated) : now
-  /** the date of our newest stored message that a message dated from `at` on can follow, or 0 */
-  const lastDated = async (c, at) => {
-    const { messages = [] } = await rpcOn(c, HISTORY, { version: 2, mode: 'recent', topics: ['#'], limit: RECENT_MAX })
-    const ours = messages.filter((m) => m?.group_id === groupId && m.author?.member_id === me.member_id && m.timestamp >= at && m.timestamp - at < ORDER_MS)
-    for (const m of ours.sort((a, b) => b.timestamp - a.timestamp)) if (await verify(m)) return m.timestamp
-    return 0
+  /**
+   * the date for our next message: after our newest one that is less than ORDER_MS past the present (unless
+   * nodes may refuse that date), and one no message of ours has: two of one date have no order, and with the
+   * same content they are one message
+   */
+  const nextDate = () => {
+    const now = Date.now(); const from = present(now)
+    let at = from
+    for (const d of dates) if (d < from) dates.delete(d); else if (d >= at && d - from < ORDER_MS && d + 1 - now < FUTURE_MS) at = d + 1
+    while (dates.has(at)) at++
+    dates.add(at)
+    return at
+  }
+  /** note the dates of our stored messages; `late` (a promise) ends the wait for them */
+  const noteDates = async (c, late) => {
+    const { messages = [] } = await rpcOn(c, HISTORY, { version: 2, mode: 'recent', topics: ['#'], limit: RECENT_MAX }, late)
+    const from = present(Date.now())
+    for (const m of messages) if (m?.group_id === groupId && m.author?.member_id === me.member_id && m.timestamp >= from && await verify(m)) dates.add(m.timestamp)
   }
   const pushJoin = async (c, timestamp) => {
     const record = await sign('membership-record/v3', {
@@ -367,10 +381,10 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
         // Our clock is behind our join, and an earlier page may have written with this key since: go on after its
         // newest message, or the same words would get the same date and be the same message. Before we subscribe,
         // as the page has no g to receive messages with yet; and not for long, as we can do without.
-        const deadline = wait(clock.pingWaitMs, 'deadline')
+        const late = wait(clock.lookupMs, 'deadline')
         try {
-          dated = await Promise.race([lastDated(c, present(Date.now())), deadline.then(() => { throw Error('the node did not say in time what we wrote last') })])
-        } catch (e) { onerror(e) } finally { deadline.cancel() }
+          await Promise.race([noteDates(c, late), late.then(() => { throw Error('the node did not say in time what we wrote last') })])
+        } catch (e) { onerror(e) } finally { late.cancel() }
       }
       // GossipSub: subscribe only now that we are on the roster (the node drops non-member SUBSCRIBEs).
       // In feed mode the stream only carries our messages out: the feed brings the ones we want.
@@ -623,12 +637,8 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
       if (stopped) throw stopped
       if (!out) throw offline() // reconnecting, or reopening our gossip stream on this connection
       const via = out // the connection's gossip stream this message goes out on
-      // Not before our join: nodes refuse that from history. And after our last message: messages of one date
-      // have no order, and two with the same content are one. But no date nodes may refuse as too far ahead.
-      const now = Date.now(); const at = present(now)
-      const timestamp = dated = dated >= at && dated - at < ORDER_MS && dated + 1 - now < FUTURE_MS ? dated + 1 : at
       const m = await sign('message/v2', {
-        version: 2, group_id: groupId, author: me, timestamp, topics: [t],
+        version: 2, group_id: groupId, author: me, timestamp: nextDate(), topics: [t],
         content: b64(typeof content === 'string' ? enc(content) : content) || undefined, roster_head: r.canonical
       }, seed)
       const data = enc(JSON.stringify(m))
