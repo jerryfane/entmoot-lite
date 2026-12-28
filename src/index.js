@@ -300,19 +300,13 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
   // Whether we are a member is the node's own Go roster projection (joins, rekeys, removals,
   // bans): it serves membership to a member's key without a capability, and to no one else.
   // The records dated after now tell a page that joined earlier with this key when that was.
-  // Null when it does not count us. A node that is starting says so of a member too, as 'unauthorized';
-  // only 'not_member' says that we were removed, which ends the reconnecting.
-  const asMember = async (c, first) => {
-    try {
-      const m = await standing(c, { head: r?.canonical, after: Date.now() })
-      for (const x of m.records || []) if (x.kind === 'join' && x.subject?.member_id === me.member_id) joinDated = Math.max(joinDated, x.timestamp)
-      return m
-    } catch (e) {
-      if (e.res?.error === 'not_member' && !first) throw Object.assign(Error('no longer a member of this group'), { fatal: true })
-      if (/unauthorized|not_member/.test(e.res?.error)) return null
-      throw e
-    }
+  // Throws the node's answer when it does not count us: see refused().
+  const asMember = async (c) => {
+    const m = await standing(c, { head: r?.canonical, after: Date.now() })
+    for (const x of m.records || []) if (x.kind === 'join' && x.subject?.member_id === me.member_id) joinDated = Math.max(joinDated, x.timestamp)
+    return m
   }
+  const refused = (e) => /unauthorized|not_member/.test(e.res?.error)
   // The node keeps every record it does not refuse and projects them in timestamp order, so a join lands
   // after every record it holds (as the node's own writer does: membership/group.go), or it could sort before a
   // removal, a revocation or another join on the same invite; and after the canonical checkpoint, which
@@ -365,9 +359,14 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
     ctl.signal.addEventListener('abort', abort, { once: true })
     try {
       if (ctl.signal.aborted) throw ctl.signal.reason
-      let m = await asMember(c, first)
+      let m
+      try { m = await asMember(c) } catch (e) {
+        // On a reconnect only 'not_member' says that we were removed, which ends the reconnecting: a node that is
+        // starting answers a member 'unauthorized' too, so that is tried again.
+        if (!first && e.res?.error === 'not_member') throw Object.assign(Error('no longer a member of this group', { cause: e }), { fatal: true })
+        if (!first || !refused(e)) throw e
+      }
       if (!m) {
-        if (!first) throw Error('the node does not count this key as a member')
         if (!invite) throw Error('not a member of this group and no invite given')
         // Records dated before now are below it already: only those after now (clocks ahead of ours) are asked
         // for, the whole roster only when they overflow a page. The checkpoint comes only with the roster, so a
@@ -382,8 +381,7 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
           if (!e.res) throw e
           await pushJoin(c, joinFloor(await roster(c, invite).catch(() => { throw e })))
         }
-        m = await asMember(c, first)
-        if (!m) throw Error('join record not applied by the node')
+        try { m = await asMember(c) } catch (e) { throw refused(e) ? Error('join record not applied by the node', { cause: e }) : e }
       } else if (first && present(Date.now()) > Date.now()) {
         // Our clock is behind our join, and an earlier page may have written with this key since: go on after its
         // newest message, or the same words would get the same date and be the same message. Before we subscribe,
