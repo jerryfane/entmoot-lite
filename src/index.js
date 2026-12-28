@@ -300,12 +300,18 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
   // Whether we are a member is the node's own Go roster projection (joins, rekeys, removals,
   // bans): it serves membership to a member's key without a capability, and to no one else.
   // The records dated after now tell a page that joined earlier with this key when that was.
-  const asMember = async (c) => {
+  // Null when it does not count us. A node that is starting says so of a member too, as 'unauthorized';
+  // only 'not_member' says that we were removed, which ends the reconnecting.
+  const asMember = async (c, first) => {
     try {
       const m = await standing(c, { head: r?.canonical, after: Date.now() })
       for (const x of m.records || []) if (x.kind === 'join' && x.subject?.member_id === me.member_id) joinDated = Math.max(joinDated, x.timestamp)
       return m
-    } catch (e) { if (/unauthorized|not_member/.test(e.res?.error)) return null; throw e }
+    } catch (e) {
+      if (e.res?.error === 'not_member' && !first) throw Object.assign(Error('no longer a member of this group'), { fatal: true })
+      if (/unauthorized|not_member/.test(e.res?.error)) return null
+      throw e
+    }
   }
   // The node keeps every record it does not refuse and projects them in timestamp order, so a join lands
   // after every record it holds (as the node's own writer does: membership/group.go), or it could sort before a
@@ -359,9 +365,9 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
     ctl.signal.addEventListener('abort', abort, { once: true })
     try {
       if (ctl.signal.aborted) throw ctl.signal.reason
-      let m = await asMember(c)
+      let m = await asMember(c, first)
       if (!m) {
-        if (!first) throw Object.assign(Error('no longer a member of this group'), { fatal: true })
+        if (!first) throw Error('the node does not count this key as a member')
         if (!invite) throw Error('not a member of this group and no invite given')
         // Records dated before now are below it already: only those after now (clocks ahead of ours) are asked
         // for, the whole roster only when they overflow a page. The checkpoint comes only with the roster, so a
@@ -376,7 +382,7 @@ export async function join ({ addr, groupId, key, invite, timeout, onerror = (e)
           if (!e.res) throw e
           await pushJoin(c, joinFloor(await roster(c, invite).catch(() => { throw e })))
         }
-        m = await asMember(c)
+        m = await asMember(c, first)
         if (!m) throw Error('join record not applied by the node')
       } else if (first && present(Date.now()) > Date.now()) {
         // Our clock is behind our join, and an earlier page may have written with this key since: go on after its

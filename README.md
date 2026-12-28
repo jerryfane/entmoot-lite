@@ -84,8 +84,9 @@ g.close()
     other tabs. Inside ord's `<iframe sandbox="allow-scripts">` the origin is opaque, the pages can't hear each
     other, and only the 'contended' hint applies. Where `BroadcastChannel` is missing or blocked, it is skipped.
     The node gives no "replaced" signal (a second device with the key looks like any other drop).
-  - **Gives up** only on `g.close()`, on 'replaced' (above), or if the node no longer counts the key as a member
-    (reported to `onerror`).
+  - **Gives up** only on `g.close()`, on 'replaced' (above), or if the node says the key was removed from the group
+    (`not_member`, reported to `onerror`). A node that only answers `unauthorized` is asked again: one that is
+    starting can say that to a member.
   - **`g.close()`** stops everything: no reconnect, an attempt in progress is aborted and its connection closed
     (even mid-dial), and no timers are left behind.
   - Each failed attempt is reported to `onerror`.
@@ -359,7 +360,8 @@ ENTMOOTD=/path/to/entmootd E2E_DIR=/tmp/el-e2e E2E_PUBLIC_IP=<your public IPv4> 
     that lived past the window is replaced again; a connection going away is no `subscription_lost`; in feed
     mode the replacement carries publishes and no SUBSCRIBE.
   - **Timing and control:** the backoff (1, 2, 5, 10, then 30 s); offline `publish`/`history` rejecting with
-    `offline`; `close()` during the backoff; a removed member giving up; a node that stops answering pings.
+    `offline`; `close()` during the backoff; a removed member giving up; a member that a
+    starting node refuses connecting again; a node that stops answering pings.
   - **Review fixes:** `close()` during an attempt that is still waiting for membership; an attempt that never gets
     a membership answer is abandoned and retried; `publish()` racing a drop rejects; a catch-up of 520 messages
     delivers all of them; no timers left after `close()`; the fighting pattern backs off (60 s, 5 min) and keeps

@@ -383,12 +383,35 @@ test('reconnect: a removed member stops trying and reports it', async () => {
   const errors = []
   const g = await join({ addr: node.addr, groupId: GROUP, key: me.seed, onerror: (e) => errors.push(e) })
   node.members.clear()
+  node.refusal = 'not_member'
   node.drop()
   await until(() => errors.length)
   assert.match(errors[0].message, /no longer a member/)
   await tick()
   assert.deepEqual(log, [1000])
   g.close()
+})
+
+test('reconnect: a member refused by a node that is still starting tries again', async () => {
+  const { me, node } = member()
+  instantBackoff()
+  const errors = []
+  let reconnects = 0
+  const members = [...node.members]
+  const g = await join({
+    addr: node.addr,
+    groupId: GROUP,
+    key: me.seed,
+    onreconnect: () => reconnects++,
+    onerror: (e) => { errors.push(e.message); if (errors.length === 2) for (const id of members) node.members.add(id) }
+  })
+  try {
+    node.members.clear()
+    node.drop()
+    await until(() => reconnects === 1)
+    assert.equal(errors.length, 2)
+    assert.match(errors[0], /attempt 1 failed: the node does not count this key as a member/)
+  } finally { g.close() }
 })
 
 test('reconnect: a node that stops answering pings is dialed again', async () => {
