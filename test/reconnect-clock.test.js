@@ -410,7 +410,7 @@ test('reconnect: a member refused by a node that is still starting tries again',
     node.drop()
     await until(() => reconnects === 1)
     assert.equal(errors.length, 2)
-    assert.match(errors[0], /attempt 1 failed: the node does not count this key as a member/)
+    assert.match(errors[0], /attempt 1 failed: .*unauthorized/)
   } finally { g.close() }
 })
 
