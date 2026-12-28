@@ -86,7 +86,8 @@ g.close()
     The node gives no "replaced" signal (a second device with the key looks like any other drop).
   - **Gives up** only on `g.close()`, on 'replaced' (above), or if the node says the key was removed from the group
     (`not_member`, reported to `onerror`). A node that only answers `unauthorized` is asked again: one that is
-    starting can say that to a member.
+    starting can say that to a member. A key that was removed some time ago can get `unauthorized` too, once the
+    node no longer keeps the removal record; it is then retried every 30 s until `g.close()`.
   - **`g.close()`** stops everything: no reconnect, an attempt in progress is aborted and its connection closed
     (even mid-dial), and no timers are left behind.
   - Each failed attempt is reported to `onerror`.
