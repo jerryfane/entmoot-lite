@@ -18,6 +18,7 @@ export const until = async (fn, ms = 3000) => { for (const end = performance.now
 
 /**
  * A fake node where `me` is a member. node.messages: stored messages; node.members: member ids;
+ * node.refusal: what it answers a key that is not one of them;
  * node.subscribed: connections on which the client sent SUBSCRIBE; node.drop(): its current
  * connection fails; node.live(m): gossip m to the client on the current connection.
  */
@@ -25,12 +26,13 @@ export function member () {
   const me = edKey()
   const node = fakeNode()
   node.members = new Set([memberOf(me.pub)])
+  node.refusal = 'unauthorized'
   node.messages = []
   node.subscribed = []
   const isMember = () => node.members.has(memberOf(node.clientPub))
   node.handlers['/entmoot/membership/1'] = (req) => isMember()
     ? { version: 1, request_id: req.request_id, group_id: GROUP, checkpoints: [{ id: CP, sequence: 0, timestamp: 1000, members: [] }], records: [], canonical: CP, complete: true }
-    : { version: 1, request_id: req.request_id, error: 'unauthorized' }
+    : { version: 1, request_id: req.request_id, error: node.refusal }
   node.handlers['/entmoot/history/2'] = (req) => req.mode === 'list'
     ? { version: 2, request_id: req.request_id, ids: node.messages.map((m) => m.id) }
     : { version: 2, request_id: req.request_id, messages: node.messages.filter((m) => req.ids.includes(m.id)) }
