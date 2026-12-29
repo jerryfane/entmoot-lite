@@ -40,7 +40,7 @@ test('peer id and base58 round trip (RFC 8032 key 1)', async () => {
 
 test('multiaddr parsing and inferred server SDP (go-libp2p serverSDP)', () => {
   const a = parseAddr('/ip4/37.27.59.89/udp/47210/webrtc-direct/certhash/uEiAJS2cu2uX5E2vzLLMSFHD5lHvd50Db69laL0jnWzencg/p2p/12D3KooWJ61gg9gh7XUi2CHUK8JpcCBto2F1edC2LcQRT4WUgWLC')
-  assert.equal(a.ip, '37.27.59.89'); assert.equal(a.port, 47210); assert.equal(a.hash.length, 34)
+  assert.equal(a.host, '37.27.59.89'); assert.equal(a.port, 47210); assert.equal(a.hash.length, 34)
   const sdp = serverSdp(a, 'libp2p+webrtc+v1/abc')
   assert.match(sdp, /\r\na=ice-lite\r\n/)
   assert.match(sdp, /a=ice-ufrag:libp2p\+webrtc\+v1\/abc\r\na=ice-pwd:libp2p\+webrtc\+v1\/abc/)
@@ -48,7 +48,7 @@ test('multiaddr parsing and inferred server SDP (go-libp2p serverSDP)', () => {
   assert.match(sdp, /m=application 47210 UDP\/DTLS\/SCTP webrtc-datachannel/)
   assert.match(sdp, /a=candidate:1 1 UDP 1 37\.27\.59\.89 47210 typ host\r\na=end-of-candidates\r\n$/)
   const named = parseAddr('/dns4/node1.example.org/udp/47210/webrtc-direct/certhash/uEiAJS2cu2uX5E2vzLLMSFHD5lHvd50Db69laL0jnWzencg/p2p/12D3KooWJ61gg9gh7XUi2CHUK8JpcCBto2F1edC2LcQRT4WUgWLC')
-  assert.deepEqual({ ...named, ip: a.ip }, a)
+  assert.deepEqual({ ...named, host: a.host }, a)
   assert.match(serverSdp(named, 'x'), /a=candidate:1 1 UDP 1 node1\.example\.org 47210 typ host\r\na=end-of-candidates\r\n$/)
   assert.throws(() => parseAddr('/ip4/1.2.3.4/tcp/1/p2p/12D3KooWJ61gg9gh7XUi2CHUK8JpcCBto2F1edC2LcQRT4WUgWLC'))
 })
