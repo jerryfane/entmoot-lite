@@ -21,17 +21,20 @@ export function parseAddr (addr) {
   if (!m) throw Error('unsupported multiaddr ' + addr)
   const hash = unb64(m[4])
   if (hash[0] !== 0x12 || hash[1] !== 32) throw Error('certhash must be sha2-256')
-  return { ipv: m[1], ip: m[2], port: +m[3], hash, peer: m[5] }
+  return { ipv: m[1], host: m[2], port: +m[3], hash, peer: m[5] }
 }
 
-/** The answer a libp2p server would give, inferred from its multiaddr (go-libp2p serverSDP). */
-export const serverSdp = ({ ipv, ip, port, hash }, ufrag) => [
-  'v=0', `o=- 0 0 IN IP${ipv} ${ip}`, 's=-', 't=0 0', 'a=ice-lite', // `ip` may be a name; browsers read only the candidate
-  `m=application ${port} UDP/DTLS/SCTP webrtc-datachannel`, `c=IN IP${ipv} ${ip}`, 'a=mid:0', 'a=ice-options:ice2',
+/**
+ * The answer a libp2p server would give, inferred from its multiaddr (go-libp2p serverSDP). Browsers accept a name in
+ * the c= line and dial the candidate.
+ */
+export const serverSdp = ({ ipv, host, port, hash }, ufrag) => [
+  'v=0', `o=- 0 0 IN IP${ipv} ${host}`, 's=-', 't=0 0', 'a=ice-lite',
+  `m=application ${port} UDP/DTLS/SCTP webrtc-datachannel`, `c=IN IP${ipv} ${host}`, 'a=mid:0', 'a=ice-options:ice2',
   `a=ice-ufrag:${ufrag}`, `a=ice-pwd:${ufrag}`,
   'a=fingerprint:sha-256 ' + hex(hash.subarray(2)).toUpperCase().match(/../g).join(':'),
   'a=setup:passive', 'a=sctp-port:5000', 'a=max-message-size:16384',
-  `a=candidate:1 1 UDP 1 ${ip} ${port} typ host`, 'a=end-of-candidates', ''
+  `a=candidate:1 1 UDP 1 ${host} ${port} typ host`, 'a=end-of-candidates', ''
 ].join('\r\n')
 
 /**

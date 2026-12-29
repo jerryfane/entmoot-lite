@@ -68,7 +68,7 @@ const CONTENDED_RETRY_MS = [60000, 300000]
 
 /**
  * @param {object} o
- * @param {string} o.addr     node multiaddr /ip4/../udp/../webrtc-direct/certhash/../p2p/..
+ * @param {string} o.addr     node multiaddr /ip4|ip6|dns4|dns6/../udp/../webrtc-direct/certhash/../p2p/.. (for names see parseAddr)
  * @param {string} o.groupId  base64 group id
  * @param {Uint8Array|string} o.key  32-byte Ed25519 seed (or base64 of it); never stored
  * @param {object} [o.invite] target-bound invite (BootstrapCapability JSON) for this key
